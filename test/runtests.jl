@@ -1,15 +1,16 @@
-using DrWatson, Test
-@quickactivate "Agglomerate.jl"
+using DrWatson
+@quickactivate "Agglomerate"
 
-# Here you include files using `srcdir`
-# include(srcdir("file.jl"))
+using Test
 
-# Run test suite
+# include(srcdir("Agglomerate.jl"))
+# using .Agglomerate
+
 println("Starting tests")
 ti = time()
 
-@testset "Agglomerate.jl tests" begin
-    @test 1 == 1
+@testset "Agglomerate tests" begin
+    include("readvisualizemeshtests.jl")
 end
 
 ti = time() - ti
