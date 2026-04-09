@@ -15,4 +15,10 @@ function read_mesh(filename::String, ::MATFormat)
     end
 end
 
+get_dim(mesh::Mesh) = size(mesh.nodes, 2)
 
+
+# TO DO: Implement orientation check for connectivity to ensure consistent ordering
+# abstract type Orientation end
+# struct CCW <: Orientation end   # Counter-Clockwise
+# struct CW <: Orientation  end   # Clockwise
