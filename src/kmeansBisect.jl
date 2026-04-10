@@ -2,8 +2,8 @@ struct BisectionOutput
     labels::Vector{Int}
     cells1::Vector{Int}
     cells2::Vector{Int}
-    lcomponents1::Vector{Vector{Int}}
-    lcomponents2::Vector{Vector{Int}}
+    components1::Vector{Vector{Int}}
+    components2::Vector{Vector{Int}}
     kmeans_result
 end
 
@@ -45,9 +45,9 @@ function bisect(
     # If cluster is disconnected, then the graph of that cluster will have multiple connected components.
     lcomponents1 = connected_components(g1)
     lcomponents2 = connected_components(g2)
-    # G_to_comps1 = [cen_l1[c] for c in comps1]
-    # G_to_comps2 = [cen_l2[c] for c in comps2]
-    ########################################################################################################
+    components1 = [cells1[c] for c in lcomponents1]
+    components2 = [cells2[c] for c in lcomponents2]
 
-    return BisectionOutput(labels, cells1, cells2, lcomponents1, lcomponents2, Y)
+
+    return BisectionOutput(labels, cells1, cells2, components1, components2, Y)
 end
