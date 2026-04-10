@@ -12,6 +12,7 @@ ti = time()
 @testset "Agglomerate tests" begin
     include("readvisualizemeshtests.jl")
     include("geometrytests.jl")
+    include("graphtests.jl")
 end
 
 ti = time() - ti

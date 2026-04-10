@@ -3,9 +3,11 @@ authors = ["Jai Tushar"]
 
 [deps]
 DrWatson = "634d3b9d-ee7a-5ddf-bec9-22491ea816e1"
+Graphs = "86223c79-3864-5bf0-83f7-82e725a168b6"
 Gridap = "56d4f2e9-7ea1-5844-9cf6-b9c51ca7ce8e"
 MAT = "23992714-dd62-5051-b70f-ba57cb901cac"
 ParallelKMeans = "42b8e9d4-006b-409a-8472-7f34b3fb58af"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 
 [compat]
