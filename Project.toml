@@ -3,6 +3,7 @@ authors = ["Jai Tushar"]
 
 [deps]
 DrWatson = "634d3b9d-ee7a-5ddf-bec9-22491ea816e1"
+Gridap = "56d4f2e9-7ea1-5844-9cf6-b9c51ca7ce8e"
 MAT = "23992714-dd62-5051-b70f-ba57cb901cac"
 ParallelKMeans = "42b8e9d4-006b-409a-8472-7f34b3fb58af"
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"

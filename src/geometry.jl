@@ -5,21 +5,30 @@ struct Centroid <: Barycenter end
 
 function get_barycenter(mesh::Mesh, ::Centroid)
     D = get_dim(mesh)
-    return get_centroid(mesh, D)
+    nodes = mesh.nodes
+    elems = mesh.elements
+    return get_centroid(nodes, elems, D)
 end
 
-function get_centroid(mesh::Mesh, D::Int)
+function get_barycenter(model::PolytopalDiscreteModel, ::Centroid)
+    D = get_dim(model)
+    nodes = model.grid.node_coordinates
+    elems = model.grid.cell_node_ids
+    mat_view_nodes = transpose(reshape(reinterpret(Float64, nodes), 2, :))
+    return get_centroid(mat_view_nodes, elems, D)
+end
+
+
+function get_centroid(nodes, elems, D::Int)
     if D == 2
-        return shoelace_algo(mesh)
+        return shoelace_algo(nodes, elems)
     else
         throw(ErrorException("Centroid calculation for dimension $D is not implemented."))
     end
 end
 
 
-function shoelace_algo(mesh::Mesh)
-    nodes = mesh.nodes
-    elems = mesh.elements
+function shoelace_algo(nodes, elems)
     centroids = Vector{Float64}[]
     for elem in elems
         x = nodes[elem, 1]
