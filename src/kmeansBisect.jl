@@ -4,6 +4,7 @@ struct BisectionOutput
     cells2::Vector{Int}
     lcomponents1::Vector{Vector{Int}}
     lcomponents2::Vector{Vector{Int}}
+    kmeans_result
 end
 
 function bisect(
@@ -48,5 +49,5 @@ function bisect(
     # G_to_comps2 = [cen_l2[c] for c in comps2]
     ########################################################################################################
 
-    return BisectionOutput(labels, cells1, cells2, lcomponents1, lcomponents2)
+    return BisectionOutput(labels, cells1, cells2, lcomponents1, lcomponents2, Y)
 end

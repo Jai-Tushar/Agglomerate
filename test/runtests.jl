@@ -13,6 +13,7 @@ ti = time()
     include("readvisualizemeshtests.jl")
     include("geometrytests.jl")
     include("graphtests.jl")
+    include("kmeansBisecttests.jl")
 end
 
 ti = time() - ti
