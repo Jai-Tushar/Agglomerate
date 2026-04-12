@@ -18,7 +18,3 @@ write_vtk(G, centroids, pathfig)
 
 
 
-# import Gridap.ReferenceFEs: get_diameter
-
-# polytopes = get_polytopes(model)
-# hD = map(get_diameter, polytopes)
