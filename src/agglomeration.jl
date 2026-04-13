@@ -57,7 +57,6 @@ function get_patch_diameter(model::PolytopalDiscreteModel)
 end
 
 
-
 function _agglomerate(
     model::PolytopalDiscreteModel,
     G::AbstractMatrix,
