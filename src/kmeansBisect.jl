@@ -7,6 +7,75 @@ struct BisectionOutput
     kmeans_result
 end
 
+function label_components(
+    G::AbstractMatrix,
+    labels::Vector{Int},
+    lab::Int,
+)
+    cells = findall(==(lab), labels)
+
+    if isempty(cells)
+        return Int[], Vector{Vector{Int}}()
+    end
+
+    Gsub = G[cells, cells]
+    gsub = SimpleGraph(Gsub)
+    comps_local = connected_components(gsub)
+
+    # map local component indices back to global cell ids
+    comps_global = [cells[c] for c in comps_local]
+
+    return cells, comps_global
+end
+
+"""
+    repair_labels!(G, labels)
+
+Repair a disconnected 2-way partition label ∈ {1,2} so that each label forms a connected
+subgraph of the mesh adjacency graph G.
+
+The strategy is:
+
+1. Look at all cells currently labeled 1.
+2. Compute the connected components of the subgraph induced by label 1.
+3. Keep the largest connected component as label 1.
+4. Relabel every other disconnected label-1 component to label 2.
+5. Recompute the cells/components for label 2 using the updated labels.
+6. Keep the largest connected component of label 2 as label 2.
+7. Relabel every other disconnected label-2 component to label 1.
+"""
+
+function repair_labels!(
+    G::AbstractMatrix,
+    labels::Vector{Int},
+)
+    # --- fix label 1 first ---
+    _, components1 = label_components(G, labels, 1)
+
+    if length(components1) > 1
+        keep1 = argmax(length.(components1))
+        for i in eachindex(components1)
+            if i != keep1
+                labels[components1[i]] .= 2
+            end
+        end
+    end
+
+    #  recompute after modifying labels ---
+    _, components2 = label_components(G, labels, 2)
+
+    if length(components2) > 1
+        keep2 = argmax(length.(components2))
+        for i in eachindex(components2)
+            if i != keep2
+                labels[components2[i]] .= 1
+            end
+        end
+    end
+
+    return labels
+end
+
 function bisect(
     G::AbstractMatrix,
     centroids::Vector{Vector{Float64}};
@@ -26,28 +95,21 @@ function bisect(
         max_iters = max_iters,
     )
 
-    labels = Y.assignments
+    labels = copy(Y.assignments)
 
-    cells1 = findall(==(1), labels)
-    cells2 = findall(==(2), labels)
+    cells1, components1 = label_components(G, labels, 1)
+    cells2, components2 = label_components(G, labels, 2)
 
-    G1 = G[cells1, cells1]
-    G2 = G[cells2, cells2]
+    g1_connected = length(components1) <= 1
+    g2_connected = length(components2) <= 1
+ 
+    if !g1_connected || !g2_connected
+        repair_labels!(G, labels)
 
-    g1 = SimpleGraph(G1)
-    g2 = SimpleGraph(G2)
-
-    @assert is_connected(g1)     
-    @assert is_connected(g2)
-
-    #######################################################################################################
-    # To do -- Important for non-convex domains
-    # If cluster is disconnected, then the graph of that cluster will have multiple connected components.
-    lcomponents1 = connected_components(g1)
-    lcomponents2 = connected_components(g2)
-    components1 = [cells1[c] for c in lcomponents1]
-    components2 = [cells2[c] for c in lcomponents2]
-
+        # recompute EVERYTHING after repair
+        cells1, components1 = label_components(G, labels, 1)
+        cells2, components2 = label_components(G, labels, 2)
+    end
 
     return BisectionOutput(labels, cells1, cells2, components1, components2, Y)
 end

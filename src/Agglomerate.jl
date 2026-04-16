@@ -8,7 +8,7 @@ using Gridap.Geometry: PolytopalDiscreteModel, num_cells
 using Gridap.ReferenceFEs: Polygon, num_dims
 using Gridap.Fields: Table, Point
 using SparseArrays: findnz, triu
-using Graphs: SimpleGraph, is_connected, connected_components
+using Graphs: SimpleGraph, connected_components
 using ParallelKMeans: kmeans, Hamerly
 
 import Gridap.Geometry: compute_graph, get_grid_topology, get_polytopes, get_faces

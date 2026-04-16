@@ -20,3 +20,6 @@ bisection_result = bisect(G, centroids; alg=Agglomerate.Hamerly(), n_threads=Thr
 
 pathfig = projectdir("data", "figures", "kmeans_graph_1")
 write_vtk(G, centroids, pathfig, bisection_result.labels)
+
+
+

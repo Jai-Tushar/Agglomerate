@@ -15,6 +15,3 @@ G    = compute_graph(topo, 2, 1; self_loops=false) # rows = cells, cols = neighb
 centroids = get_barycenter(model, Agglomerate.Centroid())
 pathfig = projectdir("data", "figures", "graph_hLloyd2")
 write_vtk(G, centroids, pathfig)
-
-
-
