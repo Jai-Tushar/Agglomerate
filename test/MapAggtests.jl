@@ -24,7 +24,9 @@ using Gridap.Geometry: get_polytopes, get_diameter
 path  = projectdir("data", "meshdata", "usa_tri.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
-H = 0.5
+diam_Ω = get_patch_diameter(model)
+
+H = diam_Ω / 10
 agglomerated_model = agglomerate(model, H)
 
 coarse_model = agglomerated_model.coarse_model
