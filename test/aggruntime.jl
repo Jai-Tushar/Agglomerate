@@ -9,10 +9,10 @@ using Gridap.Geometry: get_polytopes, get_diameter
 using Gridap
 
 @testset "Agglomeration runtime vs H" begin
-    path  = projectdir("data", "meshdata", "hLloyd_5.mat")
+    path  = projectdir("data", "meshdata", "hLloyd_6.mat")
     model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
-    Hvals = [0.7, 0.5, 0.3]
+    Hvals = [0.75, 0.5, 0.25, 0.125, 0.0625]
 
     # One-shot timings
     runtimes_elapsed = Float64[]
@@ -140,7 +140,7 @@ using Gridap
         linewidth = 2,
         xlabel = "H",
         ylabel = "Memory (MB)",
-        title = "Agglomeration memory vs H for hLloyd_6",
+        title = "Agglomeration memory vs H for hLloyd",
         label = "minimum memory",
         legend = :topright,
         grid = true,
@@ -149,8 +149,8 @@ using Gridap
     # ------------------------------------------------------------
     # Save figures
     # ------------------------------------------------------------
-    plotpath_time = joinpath(figdir, "hLloyd_6_runtime_vs_H.png")
-    plotpath_mem  = joinpath(figdir, "hLloyd_6_memory_vs_H.png")
+    plotpath_time = joinpath(figdir, "hLloyd_runtime_vs_H.png")
+    plotpath_mem  = joinpath(figdir, "hLloyd_memory_vs_H.png")
 
     savefig(plt_time, plotpath_time)
     savefig(plt_mem,  plotpath_mem)
@@ -176,7 +176,7 @@ using Gridap
 
     profile_txt = joinpath(
         figdir,
-        "hLloyd_6_profile_H_$(replace(string(Hslow), "." => "p")).txt",
+        "hLloyd_5_profile_H_$(replace(string(Hslow), "." => "p")).txt",
     )
 
     open(profile_txt, "w") do io

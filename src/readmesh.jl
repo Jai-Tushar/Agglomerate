@@ -15,6 +15,8 @@ function read_mesh(filename::String, ::MATFormat)
     end
 end
 
+
+
 get_dim(mesh::Mesh) = size(mesh.nodes, 2)
 get_dim(model::PolytopalDiscreteModel) = num_dims(model)
 
@@ -41,7 +43,6 @@ function read_mesh(filename::String, ::MATFormat, ::Gridaplib)
         return PolytopalDiscreteModel(grid, topo, labels)
     end
 end
-
 
 # TO DO: Implement orientation check for connectivity to ensure consistent ordering
 # abstract type Orientation end
