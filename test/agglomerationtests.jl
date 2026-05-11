@@ -5,10 +5,12 @@ using WriteVTK
 using Gridap
 using Gridap.Geometry: get_polytopes, get_diameter
 
-path  = projectdir("data", "meshdata", "Betti2_8.mat")
+path  = projectdir("data", "meshdata", "Lshape_hLloyd_7.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
-H = 0.5
+
+
+H = 1
 agglomerated_model = agglomerate(model, H)
 
 coarse_model = agglomerated_model.coarse_model
@@ -18,7 +20,7 @@ hs = map(get_patch_diameter, patch_models)
 polys = get_polytopes(coarse_model)
 diameters = map(get_diameter, polys)
 
-pathfig = projectdir("data", "figures", "Betti2_8_agg")
+pathfig = projectdir("data", "figures", "Lshape_hLloyd_7_agg")
 writevtk(coarse_model,pathfig)
 
 mkpath(projectdir("data", "figures", "patch_models"))

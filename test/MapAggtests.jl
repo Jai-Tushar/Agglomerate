@@ -21,7 +21,7 @@ using Gridap.Geometry: get_polytopes, get_diameter
 #   mesh_size    = 2.0,
 # )
 
-path  = projectdir("data", "meshdata", "usa_tri.mat")
+path  = projectdir("data", "meshdata", "usa_vor.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
 diam_Ω = get_patch_diameter(model)
@@ -32,11 +32,11 @@ agglomerated_model = agglomerate(model, H)
 coarse_model = agglomerated_model.coarse_model
 patch_models = agglomerated_model.patch_models
 
-hs = map(get_patch_diameter, patch_models)
-polys = get_polytopes(coarse_model)
-diameters = map(get_diameter, polys)
+# hs = map(get_patch_diameter, patch_models)
+# polys = get_polytopes(coarse_model)
+# diameters = map(get_diameter, polys)
 
-pathfig = projectdir("data", "figures", "Betti2_8_agg")
+pathfig = projectdir("data", "figures", "usa_agg")
 writevtk(coarse_model,pathfig)
 
 mkpath(projectdir("data", "figures", "patch_models"))
