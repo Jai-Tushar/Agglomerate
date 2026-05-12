@@ -12,7 +12,7 @@ using Graphs: SimpleGraph, connected_components
 using ParallelKMeans: kmeans, Hamerly
 
 import Gridap.Geometry: compute_graph, get_grid_topology, get_polytopes, get_faces
-import Gridap.Geometry: get_vertex_coordinates
+import Gridap.Geometry: get_vertex_coordinates, get_face_labeling, get_face_entity, get_tag_entities
 import Gridap.ReferenceFEs: get_diameter
 
 include("readmesh.jl")
@@ -20,11 +20,13 @@ include("visualize.jl")
 include("geometry.jl")
 include("kmeansBisect.jl")
 include("agglomeration.jl")
+include("macroSkeleton.jl")
 
 export Mesh
 export read_mesh, write_vtk
 export get_barycenter
 export bisect
 export agglomerate, get_patch_diameter
+export MacroEdge, MacroSkeleton
 
 end # module

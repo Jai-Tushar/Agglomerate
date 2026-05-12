@@ -10,7 +10,7 @@ model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
 
 
-H = 1
+H = 0.75
 agglomerated_model = agglomerate(model, H)
 
 coarse_model = agglomerated_model.coarse_model
