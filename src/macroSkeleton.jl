@@ -3,6 +3,7 @@ struct MacroEdge
     kind::Symbol                # :boundary, :interior
     cells::NTuple{2, Int32}     # (I, J) for interior, (I, 0) for boundary
     entity::Int32               # boundary/interior entity from FaceLabeling
+    macro_vertices::NTuple{2, Int32}  # endpoint macro-vertex ids
     faces::Vector{Int32}        # ordered 1-faces of coarse_model; source of truth
     vertices::Vector{Int32}     # currently not used; kept for future vertex-chain reconstruction
 end
@@ -11,6 +12,7 @@ struct MacroSkeleton
     macro_edges::Vector{MacroEdge}
     face_to_macro_edge::Vector{Int32}           # mapping from 1-face id to macro-edge id
     cell_to_macro_edges::Vector{Vector{Int32}}  # ordered macro-edge ids on each cell boundary
+    cell_to_macro_vertices::Vector{Vector{Int32}} # ordered macro-vertex ids on each cell boundary
     cell_to_orientations::Vector{Vector{Int8}}  # same shape as cell_to_macro_edges; entries in {-1, 1}
 end
 
@@ -22,6 +24,7 @@ function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_cli
     cell_to_facets    = get_faces(topo, 2, 1)
     facet_to_cells    = get_faces(topo, 1, 2)
     facet_to_vertices = get_faces(topo, 1, 0)
+    cell_to_vertices   = get_faces(topo, 2, 0)
 
     facet_to_entity = get_face_entity(labels, 1)
 
@@ -30,21 +33,16 @@ function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_cli
 
     # group 1-faces by macro interface key
     groups = group_fine_faces_by_adjacent_macro_cells(
+        cell_to_facets,
         facet_to_cells,
         facet_to_entity,
         interior_entities,
         boundary_entities,
     )
 
-    # connected components of each group give distinct chains of 1-faces
-    components = get_connected_face_components(groups, topo)
+    # order each connected component by restricting the already ordered boundary of its owner macro-cell
+    ordered_components = groups_to_ordered_components(groups, facet_to_vertices)
 
-    # order each component by restricting the owner-cell boundary ordering
-    ordered_components = order_components_using_owner_cell(
-        components,
-        cell_to_facets,
-        facet_to_cells,
-    )
 
     # split long boundary components; components remain face chains
     processed_components = split_boundary_components(
@@ -57,7 +55,7 @@ function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_cli
     )
 
     # create MacroEdge objects and face_to_macro_edge mapping
-    macro_edges, facet_to_macro_edge = build_macro_edges(processed_components, facet_to_cells)
+    macro_edges, facet_to_macro_edge = build_macro_edges(processed_components, facet_to_cells, facet_to_vertices)
 
     # create cell_to_macro_edges mapping and cell_to_orientations
     cell_to_macro_edges, cell_to_orientations = build_cell_to_macro_edges(
@@ -66,113 +64,87 @@ function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_cli
         cell_to_facets,
     )
 
-    return MacroSkeleton(macro_edges, facet_to_macro_edge, cell_to_macro_edges, cell_to_orientations)
+    num_vertices = length(get_vertex_coordinates(topo))
+
+    # create cell_to_macro_vertices mapping by collecting macro-vertices from the cell boundary
+    cell_to_macro_vertices = build_cell_to_macro_vertices(
+        macro_edges,
+        cell_to_vertices,
+        num_vertices,
+    )
+
+    return MacroSkeleton(macro_edges, facet_to_macro_edge, cell_to_macro_edges, cell_to_macro_vertices, cell_to_orientations)
 end
 
 """
-Groups collects all 1-faces with the same macro-interface key.
-For example, all faces separating macro-cells I and J are placed
-in the same group.
+Collect ordered macro-edge face chains directly from the coarse-model
+cell-boundary ordering.
+
+The important point is that we loop over `cell_to_facets[cell_id]`,
+not over global facet ids. Therefore, faces are inserted in the order
+inherited from the owner macro-cell.
+
+Assumption:
+    For each macro-interface key, the corresponding faces form one
+    connected ordered chain in the owner-cell ordering.
 """
-function group_fine_faces_by_adjacent_macro_cells(facet_to_cells, facet_to_entity, interior_entities, boundary_entities)
+function group_fine_faces_by_adjacent_macro_cells(
+    cell_to_facets,
+    facet_to_cells,
+    facet_to_entity,
+    interior_entities,
+    boundary_entities,
+)
     groups = Dict{Tuple,Vector{Int}}()
+    num_cells = length(cell_to_facets)
 
-    for (facet_id, cells) in enumerate(facet_to_cells)
-        entity = facet_to_entity[facet_id]
+    for cell_id in 1:num_cells
 
-        if entity in interior_entities
-            # Interior 1-face in 2D should be shared by two coarse cells.
-            length(cells) == 2 || error("Interior facet $facet_id does not have exactly 2 adjacent cells.")
+        for facet_id in cell_to_facets[cell_id]
 
-            I, J = cells
-            # Use min/max so that the interface (I,J) and (J,I) get the same key.
-            key = (:interior, min(I, J), max(I, J), entity)
+            entity = facet_to_entity[facet_id]
+            cells = facet_to_cells[facet_id]
 
-        elseif entity in boundary_entities
-            # Boundary 1-face in 2D should be shared by exactly one coarse cell.
-            length(cells) == 1 || error("Boundary facet $facet_id does not have exactly 1 adjacent cell.")
+            if entity in interior_entities
 
-            I = only(cells)
-            key = (:boundary, I, 0, entity)
+                length(cells) == 2 ||
+                    error("Interior facet $facet_id does not have exactly 2 adjacent cells.")
 
-        else
-            error("Facet $facet_id has unrecognized entity $entity.")
+                I, J = cells
+
+                owner = min(I, J)
+
+                # Insert the interior facet only from the chosen owner cell.
+                # This avoids adding the same facet twice.
+                cell_id == owner || continue
+
+                key = (:interior, min(I, J), max(I, J), entity)
+
+            elseif entity in boundary_entities
+
+                length(cells) == 1 ||
+                    error("Boundary facet $facet_id does not have exactly 1 adjacent cell.")
+
+                I = only(cells)
+
+                # Boundary facet is inserted from its unique adjacent cell.
+                cell_id == I || continue
+
+                key = (:boundary, I, 0, entity)
+
+            else
+
+                error("Facet $facet_id has unrecognized entity $entity.")
+
+            end
+
+            push!(get!(groups, key, Int[]), Int(facet_id))
         end
-
-        push!(get!(groups, key, Int[]), facet_id)
     end
 
     return groups
 end
 
-"""
-A single group may contain multiple disconnected chains.
-Example: if a macro-cell touches both the outer boundary and the
-boundary of a hole, and both are tagged simply as "boundary", then all
-those 1-faces have the same key (:boundary, I, 0, entity). The group
-contains both pieces, but they are not connected. Taking connected
-components separates them into distinct macro-edges.
-"""
-function get_connected_face_components(groups, topo)
-    facet_graph = compute_graph(topo, 1, 0; self_loops=false)
-
-    group_components = Dict{Tuple,Vector{Vector{Int}}}()
-
-    for (key, facets) in groups
-        local_graph = SimpleGraph(facet_graph[facets, facets])
-        comps_local = connected_components(local_graph)
-        group_components[key] = [facets[comp] for comp in comps_local]
-    end
-
-    return group_components
-end
-
-"""
-Order each connected component by restricting the already ordered boundary
-of its owner macro-cell. The output stores only ordered face chains.
-
-The faces are the source of truth. Vertex chains are intentionally not
-constructed here, since they are not needed for the skeleton incidence maps
-and can be reconstructed later from facet_to_vertices if needed.
-"""
-function order_components_using_owner_cell(components, cell_to_facets, facet_to_cells)
-    ordered_components = Dict{Tuple,Vector{Vector{Int}}}()
-
-    for (key, comps) in components
-        owner_cell = key[2]
-        ordered_components[key] = Vector{Int}[]
-
-        for comp_faces in comps
-            ordered_facets = _order_components_using_owner_cell(
-                comp_faces,
-                owner_cell,
-                cell_to_facets,
-                length(facet_to_cells),
-            )
-            push!(ordered_components[key], ordered_facets)
-        end
-    end
-
-    return ordered_components
-end
-
-function _order_components_using_owner_cell(comp_faces, owner_cell, cell_to_facets, num_facets)
-    ordered_cell_facets = view(cell_to_facets, owner_cell)
-
-    in_component = falses(num_facets)
-    in_component[comp_faces] .= true
-
-    # mask tells us which owner-cell facets belong to this component.
-    mask = lazy_map(Reindex(in_component), ordered_cell_facets)
-    local_positions = findall(collect(mask))
-
-    length(local_positions) == length(comp_faces) ||
-        error("Could not locate all component faces on owner cell $owner_cell.")
-
-    # Restrict the ordered cell boundary to this component. No vertex-chain
-    # reconstruction is attempted here.
-    return collect(view(ordered_cell_facets, local_positions))
-end
 
 """
 While creating MacroEdge objects, we also fill face_to_macro_edge,
@@ -183,7 +155,7 @@ Thus: macro_edges[m].faces gives the 1-faces of coarse_model contained
 in macro-edge m, while face_to_macro_edge[F] gives the macro-edge
 containing the 1-face F.
 """
-function build_macro_edges(ordered_components, facet_to_cells)
+function build_macro_edges(ordered_components, facet_to_cells, facet_to_vertices)
     num_faces = length(facet_to_cells)
     macro_edges = MacroEdge[]
     face_to_macro_edge = zeros(Int32, num_faces)
@@ -198,12 +170,13 @@ function build_macro_edges(ordered_components, facet_to_cells)
             macro_edge_id = Int32(length(macro_edges) + 1)
 
             facets = Int32.(ordered_faces)
+            macro_vertices = macro_vertices_from_facets(facets, facet_to_vertices)
 
-            # The face chain is the source of truth. The vertex chain is not
-            # constructed in this routine; it can be reconstructed later if needed.
+            # The face chain is the source of truth. 
             vertices = Int32[]
 
-            edge = MacroEdge(macro_edge_id, kind, (I, J), ent, facets, vertices)
+            # edge = MacroEdge(macro_edge_id, kind, (I, J), ent, macro_vertices, facets, vertices)
+            edge = MacroEdge(macro_edge_id, kind, (I, J), ent, macro_vertices, facets, vertices)
             push!(macro_edges, edge)
 
             # Every 1-face of coarse_model should belong to exactly one macro-edge.
@@ -371,4 +344,166 @@ function macro_edge_orientation_in_cell(edge::MacroEdge, cell_id::Integer)
     else
         error("Macro-edge $(edge.id) is not incident to cell $cell_id.")
     end
+end
+
+"""
+Return endpoint macro-vertex ids of an ordered macro-edge face chain.
+
+Convention:
+    macro-vertex id == coarse_model vertex id.
+
+For a one-face macro-edge, both endpoints of that face are the
+macro-vertices. For a longer chain, the start macro-vertex is the
+endpoint of the first face not shared with the second face, and the end
+macro-vertex is the endpoint of the last face not shared with the
+previous face.
+"""
+function macro_vertices_from_facets(facets, facet_to_vertices)
+    selected_faces = length(facets) == 1 ? facets : facets[[1, 2, end-1, end]]
+
+    selected_vertices = map(f -> collect(Int32, facet_to_vertices[Int(f)]), selected_faces)
+
+    if length(selected_vertices) == 1
+        v = only(selected_vertices)
+        return (v[1], v[2])
+    end
+
+    z_start = only(setdiff(selected_vertices[1], selected_vertices[2]))
+    z_end   = only(setdiff(selected_vertices[end], selected_vertices[end-1]))
+
+    return (z_start, z_end)
+end
+
+
+"""
+Return true if two coarse-model 1-faces share a coarse-model vertex.
+
+This is used only as a local consistency check for an ordered face chain:
+two consecutive faces in a valid macro-edge chain should share exactly
+one endpoint.
+"""
+function share_vertex(f1, f2, facet_to_vertices)
+    v1 = facet_to_vertices[Int(f1)]
+    v2 = facet_to_vertices[Int(f2)]
+
+    return !isempty(intersect(v1, v2))
+end
+
+"""
+Repair the linear ordering of a macro-edge face chain if it crosses the
+artificial start/end of the owner cell's cyclic boundary ordering.
+
+Background:
+    The coarse model stores the boundary facets of a cell as a linear list,
+
+        cell_to_facets[I] = [f1, f2, ..., f11, f12]
+
+    but geometrically this is a cyclic boundary:
+
+        f1 -> f2 -> ... -> f12 -> f1.
+
+    Suppose one macro-edge is the connected chain
+
+        f10 -> f11 -> f12 -> f1 -> f2.
+
+    If we collect this chain by walking the linear list, we may obtain
+
+        [f1, f2, f10, f11, f12].
+
+    This list has one artificial break: f2 and f10 do not share a vertex.
+    The correct linear representation is obtained by rotating after that
+    break:
+
+        [f10, f11, f12, f1, f2].
+
+Assumption:
+    The input `faces` already comes from the owner-cell boundary ordering.
+    Therefore, if the chain is valid, it has either no break or exactly one
+    artificial cyclic break. More than one break indicates that the group is
+    not a single ordered macro-edge chain.
+"""
+function rotate_group_if_needed(faces, facet_to_vertices)
+    length(faces) <= 2 && return faces
+
+    breaks = findall(1:(length(faces)-1)) do i
+        !share_vertex(faces[i], faces[i+1], facet_to_vertices)
+    end
+
+    isempty(breaks) && return faces
+
+    length(breaks) == 1 ||
+        error("Face group has more than one break; cannot repair by cyclic rotation.")
+
+    i = only(breaks)
+
+    return vcat(faces[i+1:end], faces[1:i])
+end
+
+"""
+Convert grouped face chains into ordered macro-edge components.
+
+The grouping step already inserts faces by walking `cell_to_facets[cell_id]`,
+so each group inherits the owner cell's boundary ordering. However, the
+cell boundary is cyclic while `cell_to_facets[cell_id]` is stored as a
+linear array. Therefore, a connected macro-edge may cross the artificial
+start/end of this array.
+
+Example:
+    Stored owner-cell boundary:
+
+        [f1, f2, f3, ..., f10, f11, f12]
+
+    True macro-edge chain:
+
+        f10 -> f11 -> f12 -> f1 -> f2
+
+    Linear collection may give:
+
+        [f1, f2, f10, f11, f12]
+
+    Since f2 and f10 do not share a vertex, `rotate_group_if_needed`
+    rotates the list to:
+
+        [f10, f11, f12, f1, f2].
+
+The output has the same shape expected by the later routines:
+
+    ordered_components[key] = [ordered_face_chain]
+
+where each ordered face chain is a vector of coarse-model 1-face ids.
+"""
+function groups_to_ordered_components(groups, facet_to_vertices)
+    ordered_components = Dict{Tuple,Vector{Vector{Int}}}()
+
+    for (key, faces) in groups
+        ordered_faces = rotate_group_if_needed(faces, facet_to_vertices)
+        ordered_components[key] = [ordered_faces]
+    end
+
+    return ordered_components
+end
+
+
+"""
+Build the ordered macro-vertex connectivity of each macro-cell.
+"""
+function build_cell_to_macro_vertices(macro_edges::Vector{MacroEdge}, cell_to_vertices, num_vertices::Int)
+    is_macro_vertex = falses(num_vertices)
+
+    for edge in macro_edges
+        z1, z2 = edge.macro_vertices
+        is_macro_vertex[Int(z1)] = true
+        is_macro_vertex[Int(z2)] = true
+    end
+
+    cell_to_macro_vertices = [Int32[] for _ in 1:length(cell_to_vertices)]
+
+    for cell_id in 1:length(cell_to_vertices)
+        ordered_cell_vertices = view(cell_to_vertices, cell_id)
+
+        cell_to_macro_vertices[cell_id] =
+            Int32[v for v in ordered_cell_vertices if is_macro_vertex[Int(v)]]
+    end
+
+    return cell_to_macro_vertices
 end

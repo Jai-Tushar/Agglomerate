@@ -54,7 +54,6 @@ end
 
 
 
-
 function write_vtk(
     skel::MacroSkeleton,
     coarse_model::PolytopalDiscreteModel,
@@ -67,40 +66,72 @@ function write_vtk(
     # Convert Gridap point/vector coordinates into a 2 × N matrix for VTK.
     points = hcat(([x[1], x[2]] for x in coords)...)
 
-    # Flatten macro-edge/facet pairs.
+    # Each record is one actual coarse-model 1-face together with the
+    # macro-edge that contains it.
     records = [
         (edge, Int(facet))
         for edge in skel.macro_edges
         for facet in edge.faces
     ]
 
-    #  Each coarse-model 1-face is written as one VTK line segment. This avoids artificial straight connections.
+    # Draw each coarse-model 1-face as one line segment.
+    # This avoids artificial straight connections.
     cells = [
         MeshCell(PolyData.Lines(), collect(Int, facet_to_vertices[facet]))
         for (edge, facet) in records
     ]
 
+    # # Point data for macro-vertices.
+    # #
+    # # Convention:
+    # #     macro-vertex id == coarse_model vertex id.
+    # #
+    # # macro_vertex[v] = 0 means v is not a macro-vertex.
+    # # macro_vertex[v] = v means v is a macro-vertex.
+    # macro_vertex = zeros(Int32, length(coords))
+
+    # for local_macro_vertices in skel.cell_to_macro_vertices
+    #     for z in local_macro_vertices
+    #         macro_vertex[Int(z)] = z
+    #     end
+    # end
+
     vtk_grid(filename, points, cells) do vtk
-        vtk["macro_edge_id", VTKCellData()] =
+
+        # Cell data: one value per VTK line segment.
+        vtk["macro_edge", VTKCellData()] =
             Int32[edge.id for (edge, facet) in records]
 
-        # 1 = boundary, 0 = interior
-        vtk["kind", VTKCellData()] =
-            Int[edge.kind == :boundary ? 1 : 0 for (edge, facet) in records]
+        # # Point data: one value per coarse-model vertex.
+        # vtk["macro_vertex", VTKPointData()] =
+        #     macro_vertex
+    end
+end
 
-        vtk["entity", VTKCellData()] =
-            Int32[edge.entity for (edge, facet) in records]
+function write_vtk(
+    cell_to_macro_vertices::Vector{Vector{Int32}},
+    coarse_model::PolytopalDiscreteModel,
+    filename::String,
+)
+    topo = get_grid_topology(coarse_model)
+    coords = get_vertex_coordinates(topo)
 
-        vtk["cell_I", VTKCellData()] =
-            Int32[edge.cells[1] for (edge, facet) in records]
+    # Convert Gridap point/vector coordinates into a 2 × N matrix for VTK.
+    points = hcat(([x[1], x[2]] for x in coords)...)
 
-        vtk["cell_J", VTKCellData()] =
-            Int32[edge.cells[2] for (edge, facet) in records]
+    # Global macro-vertex ids.
+    # Convention:
+    #     macro-vertex id == coarse_model vertex id.
+    macro_vertices = unique(reduce(vcat, cell_to_macro_vertices; init = Int32[]))
 
-        vtk["num_small_faces", VTKCellData()] =
-            Int[length(edge.faces) for (edge, facet) in records]
+    # One VTK vertex cell per macro-vertex.
+    cells = [
+        MeshCell(PolyData.Verts(), [Int(z)])
+        for z in macro_vertices
+    ]
 
-        vtk["point_id", VTKPointData()] =
-            collect(1:length(coords))
+    vtk_grid(filename, points, cells) do vtk
+        vtk["macro_vertex", VTKCellData()] =
+            Int32[z for z in macro_vertices]
     end
 end
