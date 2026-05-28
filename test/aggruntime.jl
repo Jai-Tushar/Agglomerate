@@ -15,14 +15,18 @@ println("Julia threads = ", Threads.nthreads())
     model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
     # Hvals = [0.75, 0.5, 0.25, 0.125, 0.0625]
-    Hvals = [0.75, 0.5, 0.25]
+    Hvals = [0.75, 0.5, 0.25, 0.125]
 
     # Number of BenchmarkTools samples.
-    # Increase this later, e.g. to 10 or 20, for more stable timings.
     nsamples = 3
 
     # Number of Julia threads available in this run.
     n_julia_threads = Threads.nthreads()
+
+    # Recursive task-spawning cutoff.
+    # A recursive split is spawned only if the current patch has at least
+    # this many fine cells.
+    min_parallel_cells = 500
 
     # ------------------------------------------------------------
     # Serial BenchmarkTools summaries
@@ -35,6 +39,7 @@ println("Julia threads = ", Threads.nthreads())
 
     # ------------------------------------------------------------
     # Threaded BenchmarkTools summaries
+    # threaded = recursive threading + k-means threading via thread budget
     # ------------------------------------------------------------
     threaded_min       = Float64[]
     threaded_median    = Float64[]
@@ -54,14 +59,25 @@ println("Julia threads = ", Threads.nthreads())
     # Warm-up runs to avoid charging JIT compilation to first timing
     # ------------------------------------------------------------
     _ = agglomerate(model, Hvals[1]; n_threads = 1)
-    _ = agglomerate(model, Hvals[1]; n_threads = n_julia_threads)
+
+    _ = agglomerate(
+        model,
+        Hvals[1];
+        parallel_recursion = true,
+        n_threads = n_julia_threads,
+        min_parallel_cells = min_parallel_cells,
+    )
 
     println("\n===== Agglomeration runtime / benchmark test =====")
     println("Mesh file: $path")
     println("Testing H values: $(Hvals)")
     println("Benchmark samples per case: $nsamples")
-    println("Serial benchmark: n_threads = 1")
-    println("Threaded benchmark: n_threads = $n_julia_threads")
+    println("Serial benchmark:")
+    println("  n_threads = 1")
+    println("Threaded benchmark:")
+    println("  parallel_recursion = true")
+    println("  root n_threads     = $n_julia_threads")
+    println("  min_parallel_cells = $min_parallel_cells")
     println("VTK output directory: $figdir\n")
 
     for H in Hvals
@@ -72,7 +88,9 @@ println("Julia threads = ", Threads.nthreads())
         t_elapsed_threaded = @elapsed agglomerated_model = agglomerate(
             model,
             H;
+            parallel_recursion = true,
             n_threads = n_julia_threads,
+            min_parallel_cells = min_parallel_cells,
         )
 
         coarse_model = agglomerated_model.coarse_model
@@ -83,8 +101,7 @@ println("Julia threads = ", Threads.nthreads())
         diameters = map(get_diameter, polys)
 
         # --------------------------------------------------------
-        # BenchmarkTools benchmark:
-        # Compare single-threaded kmeans vs multithreaded kmeans.
+        # Mode A: serial baseline
         # --------------------------------------------------------
         GC.gc()
         trial_serial = @benchmark agglomerate(
@@ -93,11 +110,18 @@ println("Julia threads = ", Threads.nthreads())
             n_threads = 1,
         ) samples = nsamples evals = 1
 
+        # --------------------------------------------------------
+        # Mode B: threaded
+        # parallel_recursion = true
+        # n_threads is used as a thread budget and split recursively
+        # --------------------------------------------------------
         GC.gc()
         trial_threaded = @benchmark agglomerate(
             $model,
             $H;
+            parallel_recursion = true,
             n_threads = $n_julia_threads,
+            min_parallel_cells = $min_parallel_cells,
         ) samples = nsamples evals = 1
 
         # --------------------------------------------------------
@@ -119,7 +143,7 @@ println("Julia threads = ", Threads.nthreads())
         allocs_threaded = minimum(trial_threaded).allocs
 
         # --------------------------------------------------------
-        # Speedup
+        # Speedup relative to serial baseline
         # --------------------------------------------------------
         speedup = tmed_serial / tmed_threaded
 
@@ -138,7 +162,7 @@ println("Julia threads = ", Threads.nthreads())
         push!(speedups, speedup)
 
         # --------------------------------------------------------
-        # Write coarse model
+        # Write coarse model from the one-shot threaded run
         # --------------------------------------------------------
         vtkpath = joinpath(figdir, "hLloyd_agg_H_$(replace(string(H), "." => "p"))")
         writevtk(coarse_model, vtkpath)
@@ -149,19 +173,20 @@ println("Julia threads = ", Threads.nthreads())
         println("H = $(H)")
         @printf("  threaded @elapsed one-shot = %.6f s\n", t_elapsed_threaded)
 
+        println("  --- serial baseline ---")
         @printf("  serial min                 = %.6f s\n", tmin_serial)
         @printf("  serial median              = %.6f s\n", tmed_serial)
         @printf("  serial mean                = %.6f s\n", tavg_serial)
         @printf("  serial memory              = %.3f MB\n", mem_serial)
         println("  serial allocations         = $(allocs_serial)")
 
+        println("  --- threaded ---")
         @printf("  threaded min               = %.6f s\n", tmin_threaded)
         @printf("  threaded median            = %.6f s\n", tmed_threaded)
         @printf("  threaded mean              = %.6f s\n", tavg_threaded)
         @printf("  threaded memory            = %.3f MB\n", mem_threaded)
         println("  threaded allocations       = $(allocs_threaded)")
-
-        @printf("  speedup                    = %.2fx\n", speedup)
+        @printf("  threaded speedup           = %.2fx\n", speedup)
 
         println("  # coarse polytopes         = $(length(polys))")
         println("  # patch models             = $(length(patch_models))")
@@ -184,8 +209,8 @@ println("Julia threads = ", Threads.nthreads())
         linewidth = 2,
         xlabel = "H",
         ylabel = "Run time (s)",
-        title = "Agglomeration runtime: 1 thread vs $(n_julia_threads) threads",
-        label = "1 thread median",
+        title = "Agglomeration runtime: serial vs threaded",
+        label = "serial median",
         legend = :topright,
         grid = true,
     )
@@ -196,7 +221,7 @@ println("Julia threads = ", Threads.nthreads())
         threaded_median;
         marker = :square,
         linewidth = 2,
-        label = "$(n_julia_threads) threads median",
+        label = "threaded median",
     )
 
     # ------------------------------------------------------------
@@ -209,8 +234,8 @@ println("Julia threads = ", Threads.nthreads())
         linewidth = 2,
         xlabel = "H",
         ylabel = "speedup = serial / threaded",
-        title = "Agglomeration multithreading speedup",
-        label = "speedup",
+        title = "Agglomeration threaded speedup",
+        label = "threaded speedup",
         legend = :topright,
         grid = true,
     )
@@ -232,8 +257,8 @@ println("Julia threads = ", Threads.nthreads())
         linewidth = 2,
         xlabel = "H",
         ylabel = "Memory (MB)",
-        title = "Agglomeration memory: 1 thread vs $(n_julia_threads) threads",
-        label = "1 thread",
+        title = "Agglomeration memory: serial vs threaded",
+        label = "serial",
         legend = :topright,
         grid = true,
     )
@@ -244,14 +269,14 @@ println("Julia threads = ", Threads.nthreads())
         threaded_memory_mb;
         marker = :square,
         linewidth = 2,
-        label = "$(n_julia_threads) threads",
+        label = "threaded",
     )
 
     # ------------------------------------------------------------
     # Save figures
     # ------------------------------------------------------------
     plotpath_time    = joinpath(figdir, "hLloyd_runtime_serial_vs_threaded.png")
-    plotpath_speedup = joinpath(figdir, "hLloyd_speedup_vs_H.png")
+    plotpath_speedup = joinpath(figdir, "hLloyd_speedup_serial_vs_threaded.png")
     plotpath_mem     = joinpath(figdir, "hLloyd_memory_serial_vs_threaded.png")
 
     savefig(plt_time, plotpath_time)
@@ -264,17 +289,23 @@ println("Julia threads = ", Threads.nthreads())
     println("  $plotpath_mem\n")
 
     # ------------------------------------------------------------
-    # Profile the slowest threaded case based on threaded benchmark median
+    # Profile the slowest threaded case based on threaded median
     # ------------------------------------------------------------
     idx_slowest = argmax(threaded_median)
     Hslow = Hvals[idx_slowest]
 
-    println("Profiling slowest threaded case based on benchmark median:")
+    println("Profiling slowest threaded case:")
     println("  H = $Hslow")
 
     Profile.clear()
     @profile for _ in 1:2
-        agglomerate(model, Hslow; n_threads = n_julia_threads)
+        agglomerate(
+            model,
+            Hslow;
+            parallel_recursion = true,
+            n_threads = n_julia_threads,
+            min_parallel_cells = min_parallel_cells,
+        )
     end
 
     profile_txt = joinpath(
@@ -284,7 +315,11 @@ println("Julia threads = ", Threads.nthreads())
 
     open(profile_txt, "w") do io
         redirect_stdout(io) do
-            println("Profile report for agglomerate(model, H = $Hslow; n_threads = $n_julia_threads)")
+            println("Profile report for threaded agglomeration")
+            println("H = $Hslow")
+            println("parallel_recursion = true")
+            println("n_threads = $n_julia_threads")
+            println("min_parallel_cells = $min_parallel_cells")
             println("Repeated 2 times inside @profile\n")
 
             println("===== TREE VIEW =====")
