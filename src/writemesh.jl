@@ -3,6 +3,201 @@
 # The MAT file intentionally stores redundant maps. This avoids depending on
 # Gridap internals from MATLAB and keeps the output useful for VEM, BDDC, and
 # LOD/multiscale workflows.
+#
+# -----------------------------------------------------------------------------
+# MAT FILE SCHEMA
+# -----------------------------------------------------------------------------
+#
+# Calling
+#
+#     write_mesh("mesh.mat", agglom, skel)
+#
+# creates a MAT file with four top-level variables:
+#
+#     agglomerated_model :: struct
+#     patch_models       :: ncoarse-by-1 cell array of structs
+#     macroSkeleton      :: struct
+#     meta               :: struct
+#
+# All indices are one-based, so the exported ids can be used directly in MATLAB.
+# A zero entry is only used as a sentinel in inverse maps, meaning that the
+# corresponding parent/fine object does not belong to the local/coarse object.
+#
+# -----------------------------------------------------------------------------
+# COMMON MODEL STRUCTURE
+# -----------------------------------------------------------------------------
+#
+# The fields `parent_model`, `coarse_model`, `gridap_restricted_mesh`, and every
+# canonical `patch.mesh` use the following mesh convention as much as possible:
+#
+#     node          : nnode-by-dim coordinate matrix.
+#     elem          : ncell-by-1 cell array, elem{K} = ordered node ids of cell K.
+#     edge          : nedge-by-1 cell array, edge{e} = two endpoint node ids.
+#     cell_to_edges : ncell-by-1 cell array, cell_to_edges{K} = ordered edge ids.
+#     edge_to_cells : nedge-by-1 cell array, edge_to_cells{e} = adjacent cell ids.
+#     edge_entity   : nedge-vector of Gridap FaceLabeling entity ids on 1-faces.
+#     boundary_entities : vector of entity ids tagged "boundary".
+#     interior_entities : vector of entity ids tagged "interior".
+#     dim, num_nodes, num_cells, num_edges : size metadata.
+#
+# For canonical patch meshes, labels are inherited from the parent/fine model:
+#
+#     edge_entity_parent
+#     boundary_entities_parent
+#     interior_entities_parent
+#
+# -----------------------------------------------------------------------------
+# agglomerated_model STRUCTURE
+# -----------------------------------------------------------------------------
+#
+#     parent_model : original fine/parent model in the common model format.
+#     coarse_model : agglomerated model in the common model format.
+#
+#     coarse_cell_to_parent_cells : ncoarse-by-1 cell array.
+#         coarse_cell_to_parent_cells{D} gives the parent/fine cells contained
+#         in coarse cell D.
+#
+#     parent_cell_to_coarse_cell : nparent_cells-vector.
+#         parent_cell_to_coarse_cell(k) = D if fine cell k belongs to coarse
+#         cell D.
+#
+#     coarse_node_to_parent_node : ncoarse_nodes-vector.
+#         coarse_node_to_parent_node(zH) = zh, where zH is a coarse node id and
+#         zh is the corresponding parent/fine node id.
+#
+#     parent_node_to_coarse_node : nparent_nodes-vector.
+#         parent_node_to_coarse_node(zh) = zH if parent node zh is used by the
+#         coarse model, and 0 otherwise.
+#
+#     coarse_edge_to_parent_edge : ncoarse_edges-vector.
+#         coarse_edge_to_parent_edge(EH) = eh, where EH is a coarse-model
+#         1-face and eh is the identical parent/fine 1-face. This works because
+#         the coarse model is built from parent boundary nodes.
+#
+#     parent_edge_to_coarse_edge : nparent_edges-vector.
+#         parent_edge_to_coarse_edge(eh) = EH if parent edge eh is used by the
+#         coarse model, and 0 otherwise.
+#
+#     coarse_elem_parent_nodes : ncoarse-by-1 cell array.
+#         coarse_elem_parent_nodes{D} is the boundary loop of coarse cell D in
+#         parent/fine node ids. This is often the most convenient polygon input
+#         for a MATLAB VEM code.
+#
+#     coarse_cell_to_parent_edges : ncoarse-by-1 cell array.
+#         coarse_cell_to_parent_edges{D} is the boundary edge loop of coarse
+#         cell D in parent/fine edge ids.
+#
+# -----------------------------------------------------------------------------
+# patch_models CELL ARRAY
+# -----------------------------------------------------------------------------
+#
+#     patch_models{D} corresponds to coarse cell / agglomerate D.
+#
+# Each patch struct contains:
+#
+#     id : coarse cell / patch id D.
+#
+#     mesh : canonical local patch mesh constructed from the parent model and
+#         equipped with explicit local-to-parent maps. This is the recommended
+#         object for MATLAB local assembly.
+#
+#     gridap_restricted_mesh : direct export of Gridap's restrict(model, cluster).
+#         This is stored for debugging/cross-checking only; do not rely on it for
+#         parent/local numbering unless you explicitly compare the maps.
+#
+#     local_cell_to_parent_cell : nlocal_cells-vector.
+#         local_cell_to_parent_cell(i) = parent cell id of local patch cell i.
+#
+#     parent_cell_to_local_cell : nlocal_cells-by-2 matrix of pairs.
+#         Each row is [parent_cell, local_cell]. This sparse pair form avoids
+#         allocating a full parent-sized inverse map in every patch.
+#
+#     local_node_to_parent_node : nlocal_nodes-vector.
+#         local_node_to_parent_node(i) = parent node id of local patch node i.
+#
+#     parent_node_to_local_node : nlocal_nodes-by-2 matrix of pairs.
+#         Each row is [parent_node, local_node].
+#
+#     local_edge_to_parent_edge : nlocal_edges-vector.
+#         local_edge_to_parent_edge(i) = parent edge id of local patch edge i.
+#
+#     parent_edge_to_local_edge : nlocal_edges-by-2 matrix of pairs.
+#         Each row is [parent_edge, local_edge].
+#
+#     boundary_edges_parent / boundary_edges_local : patch boundary edges in
+#         parent and patch-local numbering.
+#
+#     boundary_nodes_parent / boundary_nodes_local : patch boundary nodes in
+#         parent and patch-local numbering.
+#
+#     boundary_loop_parent / boundary_loop_local : ordered patch boundary node
+#         loop in parent and patch-local numbering.
+#
+#     physical_boundary_edges_parent / physical_boundary_edges_local : subset of
+#         patch boundary edges on the boundary of the original parent domain.
+#
+#     interface_boundary_edges_parent / interface_boundary_edges_local : subset
+#         of patch boundary edges that separate this patch from another patch.
+#         These are the substructuring / BDDC / LOD interface edges.
+#
+#     diameter : patch diameter computed from the parent model.
+#
+# -----------------------------------------------------------------------------
+# macroSkeleton STRUCTURE
+# -----------------------------------------------------------------------------
+#
+#     macro_edge_table : nmacro_edges-by-7 Int32 matrix.
+#         Columns are:
+#             1 id
+#             2 kind_id, where 1 = interior and 2 = boundary
+#             3 left coarse cell I
+#             4 right coarse cell J, or 0 for boundary macro-edges
+#             5 Gridap entity id
+#             6 first macro vertex
+#             7 second macro vertex
+#
+#     macro_edge_faces / macro_edge_coarse_edges : nmacro_edges-by-1 cell array.
+#         macro_edge_coarse_edges{m} is the ordered chain of coarse-model 1-face
+#         ids making macro-edge m.
+#
+#     macro_edge_parent_edges : nmacro_edges-by-1 cell array.
+#         macro_edge_parent_edges{m} is the same chain in parent/fine edge ids.
+#
+#     macro_edge_coarse_nodes : nmacro_edges-by-1 cell array.
+#         Ordered node chain of macro-edge m in coarse node ids.
+#
+#     macro_edge_parent_nodes : nmacro_edges-by-1 cell array.
+#         Ordered node chain of macro-edge m in parent/fine node ids.
+#
+#     macro_edge_vertices : currently mirrors MacroEdge.vertices from Julia;
+#         this field is retained for future vertex-chain reconstruction.
+#
+#     macro_edge_measure : nmacro_edges-vector of macro-edge lengths.
+#
+#     coarse_edge_to_parent_edge / parent_edge_to_coarse_edge : edge maps also
+#         repeated here for convenience when working only with macroSkeleton.
+#
+#     face_to_macro_edge / coarse_edge_to_macro_edge : ncoarse_edges-vector.
+#         Maps each coarse 1-face to the macro-edge containing it.
+#
+#     cell_to_macro_edges : ncoarse-by-1 cell array.
+#         Ordered macro-edge ids on each coarse-cell boundary.
+#
+#     cell_to_macro_vertices : ncoarse-by-1 cell array.
+#         Ordered macro-vertex ids on each coarse-cell boundary.
+#
+#     cell_to_orientations : ncoarse-by-1 cell array.
+#         Orientation of each entry of cell_to_macro_edges relative to the
+#         corresponding coarse cell; entries are +1 or -1.
+#
+#     macro_vertices : vector of all macro-vertex ids. Convention: macro vertex
+#         id equals coarse-model vertex id.
+#
+#     macro_vertex_parent_nodes : macro_vertices mapped to parent/fine node ids.
+#
+#     macro_vertex_coordinates : coordinates of macro_vertices.
+#
+# -----------------------------------------------------------------------------
 
 """
     write_mesh(filename, agglom::AgglomerationOutput, skel::MacroSkeleton; compress=true)
