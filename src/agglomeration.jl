@@ -67,6 +67,8 @@ function _agglomerate(
     alg = Hamerly(),
     k_init = "k-means++",
     max_iters = 300,
+    parallel_recursion::Bool = false,
+    min_parallel_cells::Int = 256 # Only create parallel child tasks if the current patch contains at least 256 fine cells.
 )
     if length(active_cells) < 2
         return [active_cells]
@@ -86,6 +88,36 @@ function _agglomerate(
     active_cells1 = active_cells[Br.cells1]
     active_cells2 = active_cells[Br.cells2]
 
+    #-----------------------------------------
+    # Recursive threading decision
+    #-----------------------------------------
+    spawn_child = parallel_recursion && Threads.nthreads() > 1 && n_threads >= 2 && length(active_cells) >= min_parallel_cells
+
+    if spawn_child
+        # Split the available thread budget between the two children.
+        n_threads_1 = floor(Int, n_threads / 2)
+        n_threads_2 = n_threads - n_threads_1
+
+        task1 = Threads.@spawn _agglomerate(
+            model, G, centroids, active_cells1, H;
+            alg = alg, n_threads = n_threads_1, k_init = k_init, max_iters = max_iters,
+            parallel_recursion = parallel_recursion, min_parallel_cells = min_parallel_cells
+        )
+        # The reason to prefer the one-spawn version is efficiency. The current thread is already sitting there. Instead of spawning both children and then waiting, we spawn one child and let the current thread immediately compute the other child
+        τ2 = _agglomerate(
+            model, G, centroids, active_cells2, H;
+            alg = alg, n_threads = n_threads_2, k_init = k_init, max_iters = max_iters,
+            parallel_recursion = parallel_recursion, min_parallel_cells = min_parallel_cells
+        )
+
+        τ1 = fetch(task1)
+
+        return vcat(τ1, τ2)
+    end
+    
+    #------------------------------------------ 
+    # Serial fallback
+    #------------------------------------------
     τ1 = _agglomerate(
         model, G, centroids, active_cells1, H;
         alg = alg, n_threads = n_threads, k_init = k_init, max_iters = max_iters,
@@ -211,14 +243,18 @@ function build_coarse_model(model::PolytopalDiscreteModel, partition::Vector{Vec
     return PolytopalDiscreteModel(grid_c, topo_c, labels_c)
 end
 
-function agglomerate(model::PolytopalDiscreteModel, H::Real; kwargs...)
+function agglomerate(
+    model::PolytopalDiscreteModel,
+    H::Real;
+    kwargs...
+)
     partition = _agglomerate(
         model,
         compute_graph(get_grid_topology(model), 2, 1; self_loops=false),
         get_barycenter(model, Agglomerate.Centroid()),
         collect(1:num_cells(model)),
         H;
-        kwargs...,
+        kwargs...
     )
 
     patch_models = [restrict(model, cluster) for cluster in partition]
