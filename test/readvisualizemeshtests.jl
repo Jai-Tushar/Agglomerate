@@ -3,7 +3,7 @@ using DrWatson
 using MAT
 using WriteVTK
 
-path = projectdir("data", "meshdata", "hLloyd_2.mat")
+path = projectdir("data", "meshdata", "hLloyd_6.mat")
 mesh = read_mesh(path, Agglomerate.MATFormat())
 
 pathfig = projectdir("data", "figures", "hLloyd_2")

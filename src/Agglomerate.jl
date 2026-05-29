@@ -11,6 +11,7 @@ using Gridap.Arrays: lazy_map, Reindex, view
 using SparseArrays: findnz, triu
 using Graphs: SimpleGraph, connected_components
 using LinearAlgebra: norm
+using ParallelKMeans
 
 import Gridap.Geometry: compute_graph, get_grid_topology, get_polytopes, get_faces
 import Gridap.Geometry: get_vertex_coordinates, get_face_labeling, get_face_entity, get_tag_entities

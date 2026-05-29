@@ -1,13 +1,4 @@
 # MAT export utilities for agglomerated meshes.
-#
-# The MAT file intentionally stores redundant maps. This avoids depending on
-# Gridap internals from MATLAB and keeps the output useful for VEM, BDDC, and
-# LOD/multiscale workflows.
-#
-# -----------------------------------------------------------------------------
-# MAT FILE SCHEMA
-# -----------------------------------------------------------------------------
-#
 # Calling
 #
 #     write_mesh("mesh.mat", agglom, skel)

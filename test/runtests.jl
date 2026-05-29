@@ -15,6 +15,8 @@ ti = time()
     include("graphtests.jl")
     include("kmeansBisecttests.jl")
     include("agglomerationtests.jl")
+    include("macroedgetests.jl")
+    include("writemeshtests.jl")
 end
 
 ti = time() - ti
