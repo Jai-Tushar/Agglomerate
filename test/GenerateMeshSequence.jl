@@ -10,7 +10,7 @@ function generate_aggmesh_sequence(
     figdir,
     Hvals;
     parallel_recursion = true,
-    min_parallel_cells = 350,
+    min_parallel_cells = 300,
     boundary_clip = true,
     boundary_clip_factor = 1.0,
     compress = true,
@@ -182,10 +182,10 @@ end
 
 
 function main()
-    meshfile = projectdir("data", "meshdata", "hLloyd_6.mat")
+    meshfile = projectdir("data", "meshdata", "Sq_Lloyd10_100k.mat")
 
-    outdir = projectdir("data", "agglomerated", "hLloyd_6")
-    figdir = projectdir("data", "figures", "hLloyd_6_agglomerated")
+    outdir = projectdir("data", "agglomerated", "Sq_Lloyd10_100k")
+    figdir = projectdir("data", "figures", "Sq_Lloyd10_100k_agglomerated")
 
     Hvals = [0.75, 0.5, 0.25, 0.125, 0.0625]
 
