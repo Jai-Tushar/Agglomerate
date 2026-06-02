@@ -1,231 +1,175 @@
 # MAT export utilities for agglomerated meshes.
-# Calling
 #
-#     write_mesh("mesh.mat", agglom, skel)
+# Storage principle:
 #
-# creates a MAT file with four top-level variables:
+#   Avoid MATLAB cell arrays for large variable-length data.
 #
-#     agglomerated_model :: struct
-#     patch_models       :: ncoarse-by-1 cell array of structs
-#     macroSkeleton      :: struct
-#     meta               :: struct
+#   A MATLAB cell array such as
 #
-# All indices are one-based, so the exported ids can be used directly in MATLAB.
-# A zero entry is only used as a sentinel in inverse maps, meaning that the
-# corresponding parent/fine object does not belong to the local/coarse object.
+#       n4e{K} = [z1,z2,z3,...]
 #
-# -----------------------------------------------------------------------------
-# COMMON MODEL STRUCTURE
-# -----------------------------------------------------------------------------
+#   is convenient, but when written through MAT v7.3/HDF5 it can create many
+#   tiny HDF5 objects. This can make the file much larger than the actual
+#   numerical data.
 #
-# The fields `parent_model`, `coarse_model`, `gridap_restricted_mesh`, and every
-# canonical `patch.mesh` use the following mesh convention as much as possible:
+#   Therefore all variable-length integer lists are stored as compressed
+#   ragged arrays:
 #
-#     node          : nnode-by-dim coordinate matrix.
-#     elem          : ncell-by-1 cell array, elem{K} = ordered node ids of cell K.
-#     edge          : nedge-by-1 cell array, edge{e} = two endpoint node ids.
-#     cell_to_edges : ncell-by-1 cell array, cell_to_edges{K} = ordered edge ids.
-#     edge_to_cells : nedge-by-1 cell array, edge_to_cells{e} = adjacent cell ids.
-#     edge_entity   : nedge-vector of Gridap FaceLabeling entity ids on 1-faces.
-#     boundary_entities : vector of entity ids tagged "boundary".
-#     interior_entities : vector of entity ids tagged "interior".
-#     dim, num_nodes, num_cells, num_edges : size metadata.
+#       name_data
+#       name_ptr
 #
-# For canonical patch meshes, labels are inherited from the parent/fine model:
+#   with one-based pointer convention:
 #
-#     edge_entity_parent
-#     boundary_entities_parent
-#     interior_entities_parent
+#       item i = name_data[name_ptr[i] : name_ptr[i+1]-1]
 #
-# -----------------------------------------------------------------------------
-# agglomerated_model STRUCTURE
-# -----------------------------------------------------------------------------
+#   In MATLAB:
 #
-#     parent_model : original fine/parent model in the common model format.
-#     coarse_model : agglomerated model in the common model format.
+#       item_i = name_data(name_ptr(i):name_ptr(i+1)-1);
 #
-#     coarse_cell_to_parent_cells : ncoarse-by-1 cell array.
-#         coarse_cell_to_parent_cells{D} gives the parent/fine cells contained
-#         in coarse cell D.
+#   For example:
 #
-#     parent_cell_to_coarse_cell : nparent_cells-vector.
-#         parent_cell_to_coarse_cell(k) = D if fine cell k belongs to coarse
-#         cell D.
+#       n4e_data = [1,2,3,  3,4,5,6,  6,7,8]
+#       n4e_ptr  = [1,4,8,11]
 #
-#     coarse_node_to_parent_node : ncoarse_nodes-vector.
-#         coarse_node_to_parent_node(zH) = zh, where zH is a coarse node id and
-#         zh is the corresponding parent/fine node id.
+#   gives:
 #
-#     parent_node_to_coarse_node : nparent_nodes-vector.
-#         parent_node_to_coarse_node(zh) = zH if parent node zh is used by the
-#         coarse model, and 0 otherwise.
+#       n4e{1} = n4e_data(1:3)
+#       n4e{2} = n4e_data(4:7)
+#       n4e{3} = n4e_data(8:10)
 #
-#     coarse_edge_to_parent_edge : ncoarse_edges-vector.
-#         coarse_edge_to_parent_edge(EH) = eh, where EH is a coarse-model
-#         1-face and eh is the identical parent/fine 1-face. This works because
-#         the coarse model is built from parent boundary nodes.
+# Parent/fine mesh file:
 #
-#     parent_edge_to_coarse_edge : nparent_edges-vector.
-#         parent_edge_to_coarse_edge(eh) = EH if parent edge eh is used by the
-#         coarse model, and 0 otherwise.
+#       c4n
+#       n4e_data
+#       n4e_ptr
 #
-#     coarse_elem_parent_nodes : ncoarse-by-1 cell array.
-#         coarse_elem_parent_nodes{D} is the boundary loop of coarse cell D in
-#         parent/fine node ids. This is often the most convenient polygon input
-#         for a MATLAB VEM code.
+# Per-H agglomerated file:
 #
-#     coarse_cell_to_parent_edges : ncoarse-by-1 cell array.
-#         coarse_cell_to_parent_edges{D} is the boundary edge loop of coarse
-#         cell D in parent/fine edge ids.
+#       agglomerated_model
+#       macroSkeleton
 #
-# -----------------------------------------------------------------------------
-# patch_models CELL ARRAY
-# -----------------------------------------------------------------------------
+# No metadata is written.
+# No patch models are written.
+# No expanded Gridap parent topology is written.
+# No Gridap parent-edge numbering is written.
 #
-#     patch_models{D} corresponds to coarse cell / agglomerate D.
+# In MATLAB, reconstruct parent topology using, for example,
 #
-# Each patch struct contains:
+#       n4e = ragged_to_cell(n4e_data,n4e_ptr);
+#       Trian = Triangulation(c4n,n4e);
 #
-#     id : coarse cell / patch id D.
-#
-#     mesh : canonical local patch mesh constructed from the parent model and
-#         equipped with explicit local-to-parent maps. This is the recommended
-#         object for MATLAB local assembly.
-#
-#     gridap_restricted_mesh : direct export of Gridap's restrict(model, cluster).
-#         This is stored for debugging/cross-checking only; do not rely on it for
-#         parent/local numbering unless you explicitly compare the maps.
-#
-#     local_cell_to_parent_cell : nlocal_cells-vector.
-#         local_cell_to_parent_cell(i) = parent cell id of local patch cell i.
-#
-#     parent_cell_to_local_cell : nlocal_cells-by-2 matrix of pairs.
-#         Each row is [parent_cell, local_cell]. This sparse pair form avoids
-#         allocating a full parent-sized inverse map in every patch.
-#
-#     local_node_to_parent_node : nlocal_nodes-vector.
-#         local_node_to_parent_node(i) = parent node id of local patch node i.
-#
-#     parent_node_to_local_node : nlocal_nodes-by-2 matrix of pairs.
-#         Each row is [parent_node, local_node].
-#
-#     local_edge_to_parent_edge : nlocal_edges-vector.
-#         local_edge_to_parent_edge(i) = parent edge id of local patch edge i.
-#
-#     parent_edge_to_local_edge : nlocal_edges-by-2 matrix of pairs.
-#         Each row is [parent_edge, local_edge].
-#
-#     boundary_edges_parent / boundary_edges_local : patch boundary edges in
-#         parent and patch-local numbering.
-#
-#     boundary_nodes_parent / boundary_nodes_local : patch boundary nodes in
-#         parent and patch-local numbering.
-#
-#     boundary_loop_parent / boundary_loop_local : ordered patch boundary node
-#         loop in parent and patch-local numbering.
-#
-#     physical_boundary_edges_parent / physical_boundary_edges_local : subset of
-#         patch boundary edges on the boundary of the original parent domain.
-#
-#     interface_boundary_edges_parent / interface_boundary_edges_local : subset
-#         of patch boundary edges that separate this patch from another patch.
-#         These are the substructuring / BDDC / LOD interface edges.
-#
-#     diameter : patch diameter computed from the parent model.
-#
-# -----------------------------------------------------------------------------
-# macroSkeleton STRUCTURE
-# -----------------------------------------------------------------------------
-#
-#     macro_edge_table : nmacro_edges-by-7 Int32 matrix.
-#         Columns are:
-#             1 id
-#             2 kind_id, where 1 = interior and 2 = boundary
-#             3 left coarse cell I
-#             4 right coarse cell J, or 0 for boundary macro-edges
-#             5 Gridap entity id
-#             6 first macro vertex
-#             7 second macro vertex
-#
-#     macro_edge_faces / macro_edge_coarse_edges : nmacro_edges-by-1 cell array.
-#         macro_edge_coarse_edges{m} is the ordered chain of coarse-model 1-face
-#         ids making macro-edge m.
-#
-#     macro_edge_parent_edges : nmacro_edges-by-1 cell array.
-#         macro_edge_parent_edges{m} is the same chain in parent/fine edge ids.
-#
-#     macro_edge_coarse_nodes : nmacro_edges-by-1 cell array.
-#         Ordered node chain of macro-edge m in coarse node ids.
-#
-#     macro_edge_parent_nodes : nmacro_edges-by-1 cell array.
-#         Ordered node chain of macro-edge m in parent/fine node ids.
-#
-#     macro_edge_vertices : currently mirrors MacroEdge.vertices from Julia;
-#         this field is retained for future vertex-chain reconstruction.
-#
-#     macro_edge_measure : nmacro_edges-vector of macro-edge lengths.
-#
-#     coarse_edge_to_parent_edge / parent_edge_to_coarse_edge : edge maps also
-#         repeated here for convenience when working only with macroSkeleton.
-#
-#     face_to_macro_edge / coarse_edge_to_macro_edge : ncoarse_edges-vector.
-#         Maps each coarse 1-face to the macro-edge containing it.
-#
-#     cell_to_macro_edges : ncoarse-by-1 cell array.
-#         Ordered macro-edge ids on each coarse-cell boundary.
-#
-#     cell_to_macro_vertices : ncoarse-by-1 cell array.
-#         Ordered macro-vertex ids on each coarse-cell boundary.
-#
-#     cell_to_orientations : ncoarse-by-1 cell array.
-#         Orientation of each entry of cell_to_macro_edges relative to the
-#         corresponding coarse cell; entries are +1 or -1.
-#
-#     macro_vertices : vector of all macro-vertex ids. Convention: macro vertex
-#         id equals coarse-model vertex id.
-#
-#     macro_vertex_parent_nodes : macro_vertices mapped to parent/fine node ids.
-#
-#     macro_vertex_coordinates : coordinates of macro_vertices.
-#
-# -----------------------------------------------------------------------------
+# and recover parent edges from consecutive parent-node pairs.
+
+# --------------------------------------------------------------------------
+# Storage conventions
+# --------------------------------------------------------------------------
+
+const _MAT_ID_T = Int32
+const _MAT_ORIENTATION_T = Int8
+
+
+# --------------------------------------------------------------------------
+# Public writers
+# --------------------------------------------------------------------------
 
 """
-    write_mesh(filename, agglom::AgglomerationOutput, skel::MacroSkeleton; compress=true)
+    write_parent_model(filename, model; compress=true)
 
-Write `agglom` and `skel` to a MATLAB `.mat` file.
+Write the parent/fine mesh in compact ragged format.
 
-Top-level MAT variables:
-  - `agglomerated_model`
-  - `patch_models`
-  - `macroSkeleton`
-  - `meta`
+The MAT file contains exactly:
 
-All ids are one-based. Zero is used only as a sentinel in inverse maps.
+    c4n
+    n4e_data
+    n4e_ptr
+
+where:
+
+    c4n
+        Node-coordinate matrix.
+
+    n4e_data, n4e_ptr
+        Compressed ragged representation of the cell-to-node connectivity.
+
+The nodes of parent cell K are recovered in MATLAB by:
+
+    nodes_K = n4e_data(n4e_ptr(K):n4e_ptr(K+1)-1);
+
+To reconstruct the usual MATLAB cell array:
+
+    n4e = ragged_to_cell(n4e_data,n4e_ptr);
+"""
+function write_parent_model(
+    filename::AbstractString,
+    model::PolytopalDiscreteModel;
+    compress::Bool = true,
+)
+    matwrite(
+        filename,
+        _compact_model_to_mat(model);
+        compress = compress,
+    )
+
+    return filename
+end
+
+
+"""
+    write_mesh(filename, agglom, skel; compress=true, include_parent_model=false)
+
+Write the agglomerated model and macro skeleton.
+
+The MAT file contains exactly:
+
+    agglomerated_model
+    macroSkeleton
+
+By default, the parent mesh is not included. If `include_parent_model=true`,
+the fields
+
+    parent_c4n
+    parent_n4e_data
+    parent_n4e_ptr
+
+are included inside `agglomerated_model`.
+
+All variable-length lists are stored as compressed ragged arrays.
 """
 function write_mesh(
     filename::AbstractString,
     agglom::AgglomerationOutput,
     skel::MacroSkeleton;
     compress::Bool = true,
+    include_parent_model::Bool = false,
 )
     matwrite(
         filename,
         Dict{String,Any}(
-            "agglomerated_model" => _agglomerated_model_to_mat(agglom),
-            "patch_models" => _patch_models_to_mat(agglom),
+            "agglomerated_model" =>
+                _agglomerated_model_to_mat(
+                    agglom;
+                    include_parent_model = include_parent_model,
+                ),
             "macroSkeleton" => _macro_skeleton_to_mat(skel, agglom),
-            "meta" => _export_meta(),
         );
         compress = compress,
     )
+
     return filename
 end
 
-"""
-    write_mesh(filename, agglom::AgglomerationOutput; kwargs...)
 
-Build `MacroSkeleton` from `agglom.coarse_model` and write the MAT file.
+"""
+    write_mesh(filename, agglom; kwargs...)
+
+Build the `MacroSkeleton` from `agglom.coarse_model` and write the MAT file.
+
+Keyword arguments:
+
+    boundary_clip::Bool = true
+    boundary_clip_factor::Real = 1.0
+    compress::Bool = true
+    include_parent_model::Bool = false
 """
 function write_mesh(
     filename::AbstractString,
@@ -233,19 +177,36 @@ function write_mesh(
     boundary_clip::Bool = true,
     boundary_clip_factor::Real = 1.0,
     compress::Bool = true,
+    include_parent_model::Bool = false,
 )
     skel = build_macro_skeleton(
         agglom.coarse_model;
         boundary_clip = boundary_clip,
         boundary_clip_factor = boundary_clip_factor,
     )
-    return write_mesh(filename, agglom, skel; compress = compress)
+
+    return write_mesh(
+        filename,
+        agglom,
+        skel;
+        compress = compress,
+        include_parent_model = include_parent_model,
+    )
 end
+
 
 """
     write_mesh_files(outdir, prefix, agglom, skel; compress=true)
 
-Write separate files for the agglomerated model, patch models, and macro skeleton.
+Write separate MAT files for the agglomerated model and macro skeleton.
+
+The first file contains:
+
+    agglomerated_model
+
+The second file contains:
+
+    macroSkeleton
 """
 function write_mesh_files(
     outdir::AbstractString,
@@ -253,545 +214,720 @@ function write_mesh_files(
     agglom::AgglomerationOutput,
     skel::MacroSkeleton;
     compress::Bool = true,
+    include_parent_model::Bool = false,
 )
     mkpath(outdir)
 
     mainfile = joinpath(outdir, prefix * "_agglomerated_model.mat")
-    patchfile = joinpath(outdir, prefix * "_patch_models.mat")
     skelfile = joinpath(outdir, prefix * "_macroSkeleton.mat")
 
-    matwrite(mainfile, Dict{String,Any}(
-        "agglomerated_model" => _agglomerated_model_to_mat(agglom),
-        "meta" => _export_meta(),
-    ); compress = compress)
+    matwrite(
+        mainfile,
+        Dict{String,Any}(
+            "agglomerated_model" =>
+                _agglomerated_model_to_mat(
+                    agglom;
+                    include_parent_model = include_parent_model,
+                ),
+        );
+        compress = compress,
+    )
 
-    matwrite(patchfile, Dict{String,Any}(
-        "patch_models" => _patch_models_to_mat(agglom),
-        "meta" => _export_meta(),
-    ); compress = compress)
+    matwrite(
+        skelfile,
+        Dict{String,Any}(
+            "macroSkeleton" => _macro_skeleton_to_mat(skel, agglom),
+        );
+        compress = compress,
+    )
 
-    matwrite(skelfile, Dict{String,Any}(
-        "macroSkeleton" => _macro_skeleton_to_mat(skel, agglom),
-        "meta" => _export_meta(),
-    ); compress = compress)
-
-    return (mainfile = mainfile, patchfile = patchfile, skelfile = skelfile)
-end
-
-function _export_meta()
-    return Dict{String,Any}(
-        "description" => "Agglomerated mesh exported from Jai-Tushar/Agglomerate",
-        "indexing" => "one-based ids; zero means absent in inverse maps",
-        "format" => "MATLAB structs, numeric arrays, and n-by-1 cell arrays",
+    return (
+        mainfile = mainfile,
+        skelfile = skelfile,
     )
 end
+
 
 # --------------------------------------------------------------------------
 # Agglomerated model and global maps
 # --------------------------------------------------------------------------
 
-function _agglomerated_model_to_mat(agglom::AgglomerationOutput)
+"""
+    _agglomerated_model_to_mat(agglom; include_parent_model=false)
+
+Convert an `AgglomerationOutput` to a lightweight MATLAB dictionary.
+
+Stored fields:
+
+    coarse_c4n
+    coarse_n4e_data
+    coarse_n4e_ptr
+
+    coarse_cell_to_parent_cells_data
+    coarse_cell_to_parent_cells_ptr
+
+    parent_cell_to_coarse_cell
+
+    coarse_node_to_parent_node
+    parent_node_to_coarse_node
+
+    coarse_elem_parent_nodes_data
+    coarse_elem_parent_nodes_ptr
+
+If `include_parent_model=true`, also store:
+
+    parent_c4n
+    parent_n4e_data
+    parent_n4e_ptr
+"""
+function _agglomerated_model_to_mat(
+    agglom::AgglomerationOutput;
+    include_parent_model::Bool = false,
+)
     parent_model = agglom.parent_model
     coarse_model = agglom.coarse_model
 
     nparent_cells = num_cells(parent_model)
     nparent_nodes = _num_vertices(parent_model)
-    nparent_edges = _num_edges(parent_model)
 
     coarse_node_to_parent_node = _coarse_node_to_parent_node(agglom)
-    parent_node_to_coarse_node = _inverse_vector_map(coarse_node_to_parent_node, nparent_nodes)
 
-    coarse_edge_to_parent_edge = _coarse_edge_to_parent_edge(agglom, coarse_node_to_parent_node)
-    parent_edge_to_coarse_edge = _inverse_vector_map(coarse_edge_to_parent_edge, nparent_edges)
+    parent_node_to_coarse_node =
+        _inverse_vector_map(coarse_node_to_parent_node, nparent_nodes)
 
-    return Dict{String,Any}(
-        "parent_model" => _model_to_mat(parent_model),
-        "coarse_model" => _model_to_mat(coarse_model),
+    coarse_compact = _compact_model_to_mat(coarse_model)
 
-        "coarse_cell_to_parent_cells" => _vector_of_vectors_to_cellarray(agglom.partition),
-        "parent_cell_to_coarse_cell" => _parent_cell_to_coarse_cell(agglom.partition, nparent_cells),
+    partition_data, partition_ptr =
+        _vector_of_vectors_to_ragged(agglom.partition)
 
+    coarse_elem_parent_nodes_data, coarse_elem_parent_nodes_ptr =
+        _coarse_elem_parent_nodes_ragged(agglom)
+
+    out = Dict{String,Any}(
+        # Compact coarse mesh.
+        "coarse_c4n" => coarse_compact["c4n"],
+        "coarse_n4e_data" => coarse_compact["n4e_data"],
+        "coarse_n4e_ptr" => coarse_compact["n4e_ptr"],
+
+        # Coarse/fine cell maps.
+        "coarse_cell_to_parent_cells_data" => partition_data,
+        "coarse_cell_to_parent_cells_ptr" => partition_ptr,
+
+        "parent_cell_to_coarse_cell" =>
+            _parent_cell_to_coarse_cell(agglom.partition, nparent_cells),
+
+        # Coarse/fine node maps.
         "coarse_node_to_parent_node" => coarse_node_to_parent_node,
         "parent_node_to_coarse_node" => parent_node_to_coarse_node,
 
-        "coarse_edge_to_parent_edge" => coarse_edge_to_parent_edge,
-        "parent_edge_to_coarse_edge" => parent_edge_to_coarse_edge,
-
-        "coarse_elem_parent_nodes" => _coarse_elem_parent_nodes(agglom),
-        "coarse_cell_to_parent_edges" => _coarse_cell_to_parent_edges(coarse_model, coarse_edge_to_parent_edge),
-
-        "num_parent_cells" => Int32(nparent_cells),
-        "num_parent_nodes" => Int32(nparent_nodes),
-        "num_parent_edges" => Int32(nparent_edges),
-        "num_coarse_cells" => Int32(length(agglom.partition)),
-        "num_coarse_nodes" => Int32(length(coarse_node_to_parent_node)),
-        "num_coarse_edges" => Int32(length(coarse_edge_to_parent_edge)),
+        # Ordered boundary loop of each coarse cell in parent/fine node ids.
+        "coarse_elem_parent_nodes_data" => coarse_elem_parent_nodes_data,
+        "coarse_elem_parent_nodes_ptr" => coarse_elem_parent_nodes_ptr,
     )
+
+    if include_parent_model
+        parent_compact = _compact_model_to_mat(parent_model)
+
+        out["parent_c4n"] = parent_compact["c4n"]
+        out["parent_n4e_data"] = parent_compact["n4e_data"]
+        out["parent_n4e_ptr"] = parent_compact["n4e_ptr"]
+    end
+
+    return out
 end
 
-function _parent_cell_to_coarse_cell(partition::Vector{Vector{Int}}, nparent_cells::Integer)
-    map = zeros(Int32, nparent_cells)
+
+"""
+    _parent_cell_to_coarse_cell(partition, nparent_cells)
+
+Build the inverse cell map:
+
+    parent_cell_to_coarse_cell[k] = D
+
+where fine cell `k` belongs to coarse cell `D`.
+
+The output is a dense `Vector{Int32}` because every parent cell should belong
+to exactly one coarse cell.
+"""
+function _parent_cell_to_coarse_cell(
+    partition::Vector{Vector{Int}},
+    nparent_cells::Integer,
+)
+    map = zeros(_MAT_ID_T, nparent_cells)
+
     for (I, cells) in enumerate(partition)
         for c in cells
-            map[Int(c)] = Int32(I)
+            map[Int(c)] = _MAT_ID_T(I)
         end
     end
+
     return map
 end
 
-function _coarse_elem_parent_nodes(agglom::AgglomerationOutput)
-    C = Matrix{Any}(undef, length(agglom.partition), 1)
+
+"""
+    _coarse_elem_parent_nodes_ragged(agglom)
+
+Return a compressed ragged representation of the ordered parent-node boundary
+loop of each coarse cell.
+
+The logical object is:
+
+    coarse_elem_parent_nodes[D] = parent node ids on boundary of coarse cell D
+
+The stored representation is:
+
+    coarse_elem_parent_nodes_data
+    coarse_elem_parent_nodes_ptr
+
+In MATLAB:
+
+    bd_nodes_D =
+        coarse_elem_parent_nodes_data(
+            coarse_elem_parent_nodes_ptr(D):
+            coarse_elem_parent_nodes_ptr(D+1)-1
+        );
+"""
+function _coarse_elem_parent_nodes_ragged(agglom::AgglomerationOutput)
+    loops = Vector{Vector{_MAT_ID_T}}(undef, length(agglom.partition))
+
     for I in eachindex(agglom.partition)
-        C[I, 1] = Int32.(get_patch_boundary_loop(agglom.parent_model, agglom.partition[I]))
+        loops[I] = _MAT_ID_T.(
+            get_patch_boundary_loop(
+                agglom.parent_model,
+                agglom.partition[I],
+            ),
+        )
     end
-    return C
+
+    return _vector_of_vectors_to_ragged(loops; T = _MAT_ID_T)
 end
 
+
+"""
+    _coarse_node_to_parent_node(agglom)
+
+Build the coarse-node to parent-node map:
+
+    coarse_node_to_parent_node[zH] = zh
+
+where coarse node `zH` corresponds to parent node `zh`.
+
+The coarse nodes are obtained by collecting all parent boundary nodes appearing
+on the agglomerated patch boundaries, sorting them, and removing duplicates.
+This matches the coarse model construction convention.
+"""
 function _coarse_node_to_parent_node(agglom::AgglomerationOutput)
     used_parent_nodes = Int[]
+
     for cluster in agglom.partition
-        append!(used_parent_nodes, get_patch_boundary_loop(agglom.parent_model, cluster))
+        append!(
+            used_parent_nodes,
+            get_patch_boundary_loop(agglom.parent_model, cluster),
+        )
     end
+
     sort!(used_parent_nodes)
     unique!(used_parent_nodes)
-    return Int32.(used_parent_nodes)
+
+    return _MAT_ID_T.(used_parent_nodes)
 end
 
-function _coarse_edge_to_parent_edge(
-    agglom::AgglomerationOutput,
-    coarse_node_to_parent_node::AbstractVector{<:Integer},
-)
-    coarse_topo = get_grid_topology(agglom.coarse_model)
-    coarse_edge_to_vertices = get_faces(coarse_topo, 1, 0)
-    parent_edge_lookup = _edge_endpoint_lookup(agglom.parent_model)
-    map = zeros(Int32, length(coarse_edge_to_vertices))
-
-    for eH in 1:length(coarse_edge_to_vertices)
-        zH1, zH2 = view(coarse_edge_to_vertices, eH)
-        zh1 = Int(coarse_node_to_parent_node[Int(zH1)])
-        zh2 = Int(coarse_node_to_parent_node[Int(zH2)])
-        eh = get(parent_edge_lookup, _edge_key(zh1, zh2), 0)
-        eh == 0 && error("Could not map coarse edge $eH to parent edge with endpoints ($zh1, $zh2).")
-        map[eH] = Int32(eh)
-    end
-
-    return map
-end
-
-function _coarse_cell_to_parent_edges(
-    coarse_model::PolytopalDiscreteModel,
-    coarse_edge_to_parent_edge::AbstractVector{<:Integer},
-)
-    dim = num_dims(coarse_model)
-    cell_to_edges = get_faces(get_grid_topology(coarse_model), dim, 1)
-    C = Matrix{Any}(undef, length(cell_to_edges), 1)
-
-    for cell in 1:length(cell_to_edges)
-        edgesH = collect(view(cell_to_edges, cell))
-        C[cell, 1] = Int32[coarse_edge_to_parent_edge[Int(eH)] for eH in edgesH]
-    end
-
-    return C
-end
-
-# --------------------------------------------------------------------------
-# Patch models with complete local-to-parent maps
-# --------------------------------------------------------------------------
-
-function _patch_models_to_mat(agglom::AgglomerationOutput)
-    patches = Matrix{Any}(undef, length(agglom.partition), 1)
-    for I in eachindex(agglom.partition)
-        patches[I, 1] = _patch_model_to_mat(agglom, I)
-    end
-    return patches
-end
-
-function _patch_model_to_mat(agglom::AgglomerationOutput, I::Integer)
-    cluster = agglom.partition[I]
-    patch_mesh = _parent_patch_to_mat(agglom.parent_model, cluster)
-
-    bd = get_patch_boundary(agglom.parent_model, cluster)
-    boundary_loop_parent = Int32.(get_patch_boundary_loop(agglom.parent_model, cluster))
-
-    parent_node_to_local_node = _pairs_to_dict(patch_mesh["parent_node_to_local_node"])
-    parent_edge_to_local_edge = _pairs_to_dict(patch_mesh["parent_edge_to_local_edge"])
-
-    boundary_edges_parent = Int32.(bd.facets)
-    boundary_edges_local = Int32[parent_edge_to_local_edge[Int(e)] for e in boundary_edges_parent]
-    boundary_nodes_parent = Int32.(bd.nodes)
-    boundary_nodes_local = Int32[parent_node_to_local_node[Int(z)] for z in boundary_nodes_parent]
-    boundary_loop_local = Int32[parent_node_to_local_node[Int(z)] for z in boundary_loop_parent]
-
-    physical_parent, interface_parent = _split_patch_boundary_edges(agglom.parent_model, cluster, boundary_edges_parent)
-    physical_local = Int32[parent_edge_to_local_edge[Int(e)] for e in physical_parent]
-    interface_local = Int32[parent_edge_to_local_edge[Int(e)] for e in interface_parent]
-
-    return Dict{String,Any}(
-        "id" => Int32(I),
-        "mesh" => patch_mesh,
-        "gridap_restricted_mesh" => _model_to_mat(agglom.patch_models[I]),
-
-        "local_cell_to_parent_cell" => patch_mesh["local_cell_to_parent_cell"],
-        "parent_cell_to_local_cell" => patch_mesh["parent_cell_to_local_cell"],
-        "local_node_to_parent_node" => patch_mesh["local_node_to_parent_node"],
-        "parent_node_to_local_node" => patch_mesh["parent_node_to_local_node"],
-        "local_edge_to_parent_edge" => patch_mesh["local_edge_to_parent_edge"],
-        "parent_edge_to_local_edge" => patch_mesh["parent_edge_to_local_edge"],
-
-        "boundary_edges_parent" => boundary_edges_parent,
-        "boundary_edges_local" => boundary_edges_local,
-        "boundary_nodes_parent" => boundary_nodes_parent,
-        "boundary_nodes_local" => boundary_nodes_local,
-        "boundary_loop_parent" => boundary_loop_parent,
-        "boundary_loop_local" => boundary_loop_local,
-
-        "physical_boundary_edges_parent" => physical_parent,
-        "physical_boundary_edges_local" => physical_local,
-        "interface_boundary_edges_parent" => interface_parent,
-        "interface_boundary_edges_local" => interface_local,
-
-        "diameter" => Float64(get_patch_diameter(agglom.parent_model, cluster)),
-    )
-end
-
-function _parent_patch_to_mat(parent_model::PolytopalDiscreteModel, parent_cells::Vector{Int})
-    dim = num_dims(parent_model)
-    topo = get_grid_topology(parent_model)
-    labels = get_face_labeling(parent_model)
-
-    parent_coords = get_vertex_coordinates(topo)
-    parent_cell_to_nodes = get_faces(topo, dim, 0)
-    parent_cell_to_edges = get_faces(topo, dim, 1)
-    parent_edge_to_nodes = get_faces(topo, 1, 0)
-    parent_edge_to_cells = get_faces(topo, 1, dim)
-    parent_edge_entity = get_face_entity(labels, 1)
-
-    used_parent_nodes = Int[]
-    used_parent_edges = Int[]
-    for ch in parent_cells
-        append!(used_parent_nodes, collect(view(parent_cell_to_nodes, Int(ch))))
-        append!(used_parent_edges, collect(view(parent_cell_to_edges, Int(ch))))
-    end
-    sort!(used_parent_nodes); unique!(used_parent_nodes)
-    sort!(used_parent_edges); unique!(used_parent_edges)
-
-    parent_node_to_local = Dict(node => i for (i, node) in enumerate(used_parent_nodes))
-    parent_edge_to_local = Dict(edge => i for (i, edge) in enumerate(used_parent_edges))
-    parent_cell_to_local = Dict(cell => i for (i, cell) in enumerate(parent_cells))
-
-    node = zeros(Float64, length(used_parent_nodes), dim)
-    for (i, zh) in enumerate(used_parent_nodes)
-        x = parent_coords[zh]
-        for d in 1:dim
-            node[i, d] = Float64(x[d])
-        end
-    end
-
-    elem = Matrix{Any}(undef, length(parent_cells), 1)
-    cell_to_edges = Matrix{Any}(undef, length(parent_cells), 1)
-    for (i, ch) in enumerate(parent_cells)
-        elem[i, 1] = Int32[parent_node_to_local[Int(z)] for z in view(parent_cell_to_nodes, Int(ch))]
-        cell_to_edges[i, 1] = Int32[parent_edge_to_local[Int(e)] for e in view(parent_cell_to_edges, Int(ch))]
-    end
-
-    edge = Matrix{Any}(undef, length(used_parent_edges), 1)
-    edge_to_cells = Matrix{Any}(undef, length(used_parent_edges), 1)
-    edge_entity_parent = zeros(Int32, length(used_parent_edges))
-    edge_is_patch_boundary = falses(length(used_parent_edges))
-    edge_patch_kind = zeros(Int32, length(used_parent_edges)) # 1 patch interior, 2 patch boundary
-
-    for (i, eh) in enumerate(used_parent_edges)
-        edge[i, 1] = Int32[parent_node_to_local[Int(z)] for z in view(parent_edge_to_nodes, eh)]
-        local_cells = Int32[]
-        for ch in view(parent_edge_to_cells, eh)
-            lc = get(parent_cell_to_local, Int(ch), 0)
-            lc != 0 && push!(local_cells, Int32(lc))
-        end
-        edge_to_cells[i, 1] = local_cells
-        edge_entity_parent[i] = Int32(parent_edge_entity[eh])
-        edge_is_patch_boundary[i] = length(local_cells) == 1
-        edge_patch_kind[i] = edge_is_patch_boundary[i] ? Int32(2) : Int32(1)
-    end
-
-    return Dict{String,Any}(
-        "node" => node,
-        "elem" => elem,
-        "edge" => edge,
-        "cell_to_edges" => cell_to_edges,
-        "edge_to_cells" => edge_to_cells,
-
-        "local_cell_to_parent_cell" => Int32.(parent_cells),
-        "parent_cell_to_local_cell" => _mapping_pairs(parent_cells),
-        "local_node_to_parent_node" => Int32.(used_parent_nodes),
-        "parent_node_to_local_node" => _mapping_pairs(used_parent_nodes),
-        "local_edge_to_parent_edge" => Int32.(used_parent_edges),
-        "parent_edge_to_local_edge" => _mapping_pairs(used_parent_edges),
-
-        "edge_entity_parent" => edge_entity_parent,
-        "edge_is_patch_boundary" => edge_is_patch_boundary,
-        "edge_patch_kind" => edge_patch_kind,
-        "boundary_entities_parent" => Int32.(get_tag_entities(labels, "boundary")),
-        "interior_entities_parent" => Int32.(get_tag_entities(labels, "interior")),
-
-        "dim" => Int32(dim),
-        "num_nodes" => Int32(length(used_parent_nodes)),
-        "num_cells" => Int32(length(parent_cells)),
-        "num_edges" => Int32(length(used_parent_edges)),
-    )
-end
-
-function _split_patch_boundary_edges(parent_model::PolytopalDiscreteModel, cluster::Vector{Int}, boundary_edges_parent)
-    dim = num_dims(parent_model)
-    edge_to_cells = get_faces(get_grid_topology(parent_model), 1, dim)
-    cluster_set = Set(Int.(cluster))
-    physical = Int32[]
-    interface = Int32[]
-
-    for eh in boundary_edges_parent
-        adjacent = collect(view(edge_to_cells, Int(eh)))
-        if length(adjacent) == 1
-            push!(physical, Int32(eh))
-        elseif any(c -> !(Int(c) in cluster_set), adjacent)
-            push!(interface, Int32(eh))
-        end
-    end
-
-    return physical, interface
-end
 
 # --------------------------------------------------------------------------
 # Macro skeleton
 # --------------------------------------------------------------------------
 
-function _macro_skeleton_to_mat(skel::MacroSkeleton, agglom::AgglomerationOutput)
+"""
+    _macro_skeleton_to_mat(skel, agglom)
+
+Convert a `MacroSkeleton` to a lightweight MATLAB dictionary.
+
+Stored fields:
+
+    macro_edge_table
+
+    macro_edge_coarse_nodes_data
+    macro_edge_coarse_nodes_ptr
+
+    macro_edge_parent_nodes_data
+    macro_edge_parent_nodes_ptr
+
+    macro_edge_vertices_data
+    macro_edge_vertices_ptr
+
+    macro_vertices
+    macro_vertex_parent_nodes
+    macro_vertex_coordinates
+
+    macro_edge_measure
+
+    cell_to_macro_edges_data
+    cell_to_macro_edges_ptr
+
+    cell_to_macro_vertices_data
+    cell_to_macro_vertices_ptr
+
+    cell_to_orientations_data
+    cell_to_orientations_ptr
+
+No Gridap parent-edge ids are exported. MATLAB should reconstruct parent-edge
+ids from consecutive parent-node pairs using its own `Triangulation(c4n,n4e)`.
+"""
+function _macro_skeleton_to_mat(
+    skel::MacroSkeleton,
+    agglom::AgglomerationOutput,
+)
     coarse_model = agglom.coarse_model
     coarse_topo = get_grid_topology(coarse_model)
+
     coarse_edge_to_vertices = get_faces(coarse_topo, 1, 0)
     coarse_node_to_parent_node = _coarse_node_to_parent_node(agglom)
-    coarse_edge_to_parent_edge = _coarse_edge_to_parent_edge(agglom, coarse_node_to_parent_node)
 
     macro_vertices = _macro_vertices(skel)
 
+    macro_edge_coarse_nodes_data, macro_edge_coarse_nodes_ptr =
+        _macro_edge_coarse_nodes_ragged(skel, coarse_edge_to_vertices)
+
+    macro_edge_parent_nodes_data, macro_edge_parent_nodes_ptr =
+        _macro_edge_parent_nodes_ragged(
+            skel,
+            coarse_edge_to_vertices,
+            coarse_node_to_parent_node,
+        )
+
+    macro_edge_vertices_data, macro_edge_vertices_ptr =
+        _macro_edge_vertices_ragged(skel)
+
+    cell_to_macro_edges_data, cell_to_macro_edges_ptr =
+        _vector_of_vectors_to_ragged(skel.cell_to_macro_edges)
+
+    cell_to_macro_vertices_data, cell_to_macro_vertices_ptr =
+        _vector_of_vectors_to_ragged(skel.cell_to_macro_vertices)
+
+    cell_to_orientations_data, cell_to_orientations_ptr =
+        _vector_of_vectors_to_ragged(
+            skel.cell_to_orientations;
+            T = _MAT_ORIENTATION_T,
+        )
+
     return Dict{String,Any}(
         "macro_edge_table" => _macro_edge_table(skel),
-        "macro_edge_faces" => _macro_edge_faces(skel),
-        "macro_edge_coarse_edges" => _macro_edge_faces(skel),
-        "macro_edge_parent_edges" => _macro_edge_parent_edges(skel, coarse_edge_to_parent_edge),
-        "macro_edge_coarse_nodes" => _macro_edge_coarse_nodes(skel, coarse_edge_to_vertices),
-        "macro_edge_parent_nodes" => _macro_edge_parent_nodes(skel, coarse_edge_to_vertices, coarse_node_to_parent_node),
-        "macro_edge_vertices" => _macro_edge_vertices(skel),
-        "macro_edge_measure" => _macro_edge_measure(skel, coarse_model),
 
-        "coarse_edge_to_parent_edge" => coarse_edge_to_parent_edge,
-        "parent_edge_to_coarse_edge" => _inverse_vector_map(coarse_edge_to_parent_edge, _num_edges(agglom.parent_model)),
-        "face_to_macro_edge" => Int32.(skel.face_to_macro_edge),
-        "coarse_edge_to_macro_edge" => Int32.(skel.face_to_macro_edge),
+        "macro_edge_coarse_nodes_data" => macro_edge_coarse_nodes_data,
+        "macro_edge_coarse_nodes_ptr" => macro_edge_coarse_nodes_ptr,
 
-        "cell_to_macro_edges" => _vector_of_vectors_to_cellarray(skel.cell_to_macro_edges),
-        "cell_to_macro_vertices" => _vector_of_vectors_to_cellarray(skel.cell_to_macro_vertices),
-        "cell_to_orientations" => _vector_of_vectors_to_cellarray(skel.cell_to_orientations),
+        "macro_edge_parent_nodes_data" => macro_edge_parent_nodes_data,
+        "macro_edge_parent_nodes_ptr" => macro_edge_parent_nodes_ptr,
+
+        "macro_edge_vertices_data" => macro_edge_vertices_data,
+        "macro_edge_vertices_ptr" => macro_edge_vertices_ptr,
 
         "macro_vertices" => macro_vertices,
-        "macro_vertex_parent_nodes" => Int32[coarse_node_to_parent_node[Int(z)] for z in macro_vertices],
-        "macro_vertex_coordinates" => _node_submatrix(coarse_model, macro_vertices),
-        "num_macro_edges" => Int32(length(skel.macro_edges)),
-        "num_macro_vertices" => Int32(length(macro_vertices)),
+
+        "macro_vertex_parent_nodes" =>
+            _MAT_ID_T[coarse_node_to_parent_node[Int(z)] for z in macro_vertices],
+
+        "macro_vertex_coordinates" =>
+            _node_submatrix(coarse_model, macro_vertices),
+
+        "macro_edge_measure" =>
+            _macro_edge_measure(skel, coarse_model),
+
+        "cell_to_macro_edges_data" => cell_to_macro_edges_data,
+        "cell_to_macro_edges_ptr" => cell_to_macro_edges_ptr,
+
+        "cell_to_macro_vertices_data" => cell_to_macro_vertices_data,
+        "cell_to_macro_vertices_ptr" => cell_to_macro_vertices_ptr,
+
+        "cell_to_orientations_data" => cell_to_orientations_data,
+        "cell_to_orientations_ptr" => cell_to_orientations_ptr,
     )
 end
 
+
+"""
+    _macro_edge_table(skel)
+
+Build an `nmacro_edges`-by-7 integer table.
+
+Columns:
+
+    1. macro edge id
+    2. kind id: 1 = interior, 2 = boundary, 0 = other
+    3. left coarse cell
+    4. right coarse cell, or 0 for boundary
+    5. entity id
+    6. first macro vertex in coarse-node numbering
+    7. second macro vertex in coarse-node numbering
+"""
 function _macro_edge_table(skel::MacroSkeleton)
-    T = zeros(Int32, length(skel.macro_edges), 7)
+    T = zeros(_MAT_ID_T, length(skel.macro_edges), 7)
+
     for (i, edge) in enumerate(skel.macro_edges)
         I, J = edge.cells
         z1, z2 = edge.macro_vertices
-        T[i, 1] = Int32(edge.id)
-        T[i, 2] = edge.kind == :interior ? Int32(1) : edge.kind == :boundary ? Int32(2) : Int32(0)
-        T[i, 3] = Int32(I)
-        T[i, 4] = Int32(J)
-        T[i, 5] = Int32(edge.entity)
-        T[i, 6] = Int32(z1)
-        T[i, 7] = Int32(z2)
+
+        T[i, 1] = _MAT_ID_T(edge.id)
+
+        T[i, 2] =
+            edge.kind == :interior ? _MAT_ID_T(1) :
+            edge.kind == :boundary ? _MAT_ID_T(2) :
+            _MAT_ID_T(0)
+
+        T[i, 3] = _MAT_ID_T(I)
+        T[i, 4] = _MAT_ID_T(J)
+        T[i, 5] = _MAT_ID_T(edge.entity)
+        T[i, 6] = _MAT_ID_T(z1)
+        T[i, 7] = _MAT_ID_T(z2)
     end
+
     return T
 end
 
-function _macro_edge_faces(skel::MacroSkeleton)
-    C = Matrix{Any}(undef, length(skel.macro_edges), 1)
+
+"""
+    _macro_edge_vertices_ragged(skel)
+
+Return compressed ragged representation of `edge.vertices` for all macro edges.
+
+Logical object:
+
+    macro_edge_vertices[m] = vertices associated with macro edge m
+
+Stored object:
+
+    macro_edge_vertices_data
+    macro_edge_vertices_ptr
+"""
+function _macro_edge_vertices_ragged(skel::MacroSkeleton)
+    vv = Vector{Vector{_MAT_ID_T}}(undef, length(skel.macro_edges))
+
     for (i, edge) in enumerate(skel.macro_edges)
-        C[i, 1] = Int32.(edge.faces)
+        vv[i] = _MAT_ID_T.(edge.vertices)
     end
-    return C
+
+    return _vector_of_vectors_to_ragged(vv; T = _MAT_ID_T)
 end
 
-function _macro_edge_parent_edges(skel::MacroSkeleton, coarse_edge_to_parent_edge::AbstractVector{<:Integer})
-    C = Matrix{Any}(undef, length(skel.macro_edges), 1)
+
+"""
+    _macro_edge_coarse_nodes_ragged(skel, coarse_edge_to_vertices)
+
+Return compressed ragged representation of ordered coarse-node chains along
+each macro edge.
+
+Logical object:
+
+    macro_edge_coarse_nodes[m] = ordered coarse nodes on macro edge m
+"""
+function _macro_edge_coarse_nodes_ragged(
+    skel::MacroSkeleton,
+    coarse_edge_to_vertices,
+)
+    vv = Vector{Vector{_MAT_ID_T}}(undef, length(skel.macro_edges))
+
     for (i, edge) in enumerate(skel.macro_edges)
-        C[i, 1] = Int32[coarse_edge_to_parent_edge[Int(eH)] for eH in edge.faces]
+        vv[i] = _facet_chain_vertices(edge.faces, coarse_edge_to_vertices)
     end
-    return C
+
+    return _vector_of_vectors_to_ragged(vv; T = _MAT_ID_T)
 end
 
-function _macro_edge_vertices(skel::MacroSkeleton)
-    C = Matrix{Any}(undef, length(skel.macro_edges), 1)
-    for (i, edge) in enumerate(skel.macro_edges)
-        C[i, 1] = Int32.(edge.vertices)
-    end
-    return C
-end
 
-function _macro_edge_coarse_nodes(skel::MacroSkeleton, coarse_edge_to_vertices)
-    C = Matrix{Any}(undef, length(skel.macro_edges), 1)
-    for (i, edge) in enumerate(skel.macro_edges)
-        C[i, 1] = _facet_chain_vertices(edge.faces, coarse_edge_to_vertices)
-    end
-    return C
-end
+"""
+    _macro_edge_parent_nodes_ragged(skel, coarse_edge_to_vertices, coarse_node_to_parent_node)
 
-function _macro_edge_parent_nodes(skel::MacroSkeleton, coarse_edge_to_vertices, coarse_node_to_parent_node)
-    C = Matrix{Any}(undef, length(skel.macro_edges), 1)
+Return compressed ragged representation of ordered parent-node chains along
+each macro edge.
+
+Logical object:
+
+    macro_edge_parent_nodes[m] = ordered parent nodes on macro edge m
+
+This is the main data MATLAB should use to reconstruct parent fine edges along
+a macro edge.
+"""
+function _macro_edge_parent_nodes_ragged(
+    skel::MacroSkeleton,
+    coarse_edge_to_vertices,
+    coarse_node_to_parent_node,
+)
+    vv = Vector{Vector{_MAT_ID_T}}(undef, length(skel.macro_edges))
+
     for (i, edge) in enumerate(skel.macro_edges)
         coarse_nodes = _facet_chain_vertices(edge.faces, coarse_edge_to_vertices)
-        C[i, 1] = Int32[coarse_node_to_parent_node[Int(zH)] for zH in coarse_nodes]
+
+        vv[i] = _MAT_ID_T[
+            coarse_node_to_parent_node[Int(zH)]
+            for zH in coarse_nodes
+        ]
     end
-    return C
+
+    return _vector_of_vectors_to_ragged(vv; T = _MAT_ID_T)
 end
 
-function _macro_edge_measure(skel::MacroSkeleton, coarse_model::PolytopalDiscreteModel)
+
+"""
+    _macro_edge_measure(skel, coarse_model)
+
+Compute the geometric length of every macro edge.
+
+The measure is computed by summing the lengths of the coarse facets contained
+in each macro edge.
+"""
+function _macro_edge_measure(
+    skel::MacroSkeleton,
+    coarse_model::PolytopalDiscreteModel,
+)
     topo = get_grid_topology(coarse_model)
     edge_to_vertices = get_faces(topo, 1, 0)
     coords = get_vertex_coordinates(topo)
     dim = num_dims(coarse_model)
+
     measures = zeros(Float64, length(skel.macro_edges))
+
     for (i, edge) in enumerate(skel.macro_edges)
-        measures[i] = _facet_chain_length(edge.faces, edge_to_vertices, coords, dim)
+        measures[i] = _facet_chain_length(
+            edge.faces,
+            edge_to_vertices,
+            coords,
+            dim,
+        )
     end
+
     return measures
 end
 
+
+"""
+    _macro_vertices(skel)
+
+Return the sorted unique macro vertices.
+
+Convention:
+
+    macro vertex id = coarse node id.
+"""
 function _macro_vertices(skel::MacroSkeleton)
-    vertices = Int32[]
+    vertices = _MAT_ID_T[]
+
     for cell_vertices in skel.cell_to_macro_vertices
-        append!(vertices, cell_vertices)
+        append!(vertices, _MAT_ID_T.(cell_vertices))
     end
-    sort!(vertices); unique!(vertices)
+
+    sort!(vertices)
+    unique!(vertices)
+
     return vertices
 end
 
+
 # --------------------------------------------------------------------------
-# Generic model export
+# Compact model export
 # --------------------------------------------------------------------------
 
-function _model_to_mat(model::PolytopalDiscreteModel)
-    dim = num_dims(model)
-    topo = get_grid_topology(model)
-    labels = get_face_labeling(model)
+"""
+    _compact_model_to_mat(model)
 
-    out = Dict{String,Any}()
-    out["node"] = _node_matrix(model)
-    out["elem"] = _table_to_cellarray(get_faces(topo, dim, 0))
-    out["edge"] = _table_to_cellarray(get_faces(topo, 1, 0))
-    out["cell_to_edges"] = _table_to_cellarray(get_faces(topo, dim, 1))
-    out["edge_to_cells"] = _table_to_cellarray(get_faces(topo, 1, dim))
-    out["edge_entity"] = Int32.(get_face_entity(labels, 1))
-    out["boundary_entities"] = Int32.(get_tag_entities(labels, "boundary"))
-    out["interior_entities"] = Int32.(get_tag_entities(labels, "interior"))
-    out["dim"] = Int32(dim)
-    out["num_nodes"] = Int32(size(out["node"], 1))
-    out["num_cells"] = Int32(num_cells(model))
-    out["num_edges"] = Int32(length(get_faces(topo, 1, 0)))
-    return out
+Convert a `PolytopalDiscreteModel` to the compact MATLAB mesh dictionary:
+
+    c4n
+    n4e_data
+    n4e_ptr
+
+No cell arrays are written.
+"""
+function _compact_model_to_mat(model::PolytopalDiscreteModel)
+    n4e_data, n4e_ptr = _cell_node_ids_to_ragged(model)
+
+    return Dict{String,Any}(
+        "c4n" => _node_matrix(model),
+        "n4e_data" => n4e_data,
+        "n4e_ptr" => n4e_ptr,
+    )
 end
 
+
+"""
+    _node_matrix(model)
+
+Return node coordinates as a dense Float64 matrix.
+
+Output:
+
+    c4n[i,d] = coordinate d of node i
+"""
 function _node_matrix(model::PolytopalDiscreteModel)
     dim = num_dims(model)
-    coords = get_vertex_coordinates(get_grid_topology(model))
+    coords = model.grid.node_coordinates
+
     node = zeros(Float64, length(coords), dim)
+
     for i in eachindex(coords)
         for d in 1:dim
             node[i, d] = Float64(coords[i][d])
         end
     end
+
     return node
 end
 
-function _node_submatrix(model::PolytopalDiscreteModel, ids::AbstractVector{<:Integer})
+
+"""
+    _node_submatrix(model, ids)
+
+Return coordinates of selected nodes.
+
+Input:
+
+    ids[j] = node id
+
+Output:
+
+    X[j,d] = coordinate d of node ids[j]
+"""
+function _node_submatrix(
+    model::PolytopalDiscreteModel,
+    ids::AbstractVector{<:Integer},
+)
     dim = num_dims(model)
-    coords = get_vertex_coordinates(get_grid_topology(model))
+    coords = model.grid.node_coordinates
+
     X = zeros(Float64, length(ids), dim)
+
     for (i, id) in enumerate(ids)
         x = coords[Int(id)]
+
         for d in 1:dim
             X[i, d] = Float64(x[d])
         end
     end
+
     return X
 end
 
-# --------------------------------------------------------------------------
-# Helpers
-# --------------------------------------------------------------------------
 
-_num_vertices(model::PolytopalDiscreteModel) = length(get_vertex_coordinates(get_grid_topology(model)))
-_num_edges(model::PolytopalDiscreteModel) = length(get_faces(get_grid_topology(model), 1, 0))
+"""
+    _cell_node_ids_to_ragged(model)
 
-function _edge_key(a::Integer, b::Integer)
-    ia = Int(a); ib = Int(b)
-    return ia < ib ? (ia, ib) : (ib, ia)
+Convert `model.grid.cell_node_ids` to compressed ragged format.
+
+Logical object:
+
+    n4e[K] = node ids of cell K
+
+Stored object:
+
+    n4e_data
+    n4e_ptr
+
+In MATLAB:
+
+    nodes_K = n4e_data(n4e_ptr(K):n4e_ptr(K+1)-1);
+"""
+function _cell_node_ids_to_ragged(model::PolytopalDiscreteModel)
+    return _table_to_ragged(model.grid.cell_node_ids; T = _MAT_ID_T)
 end
 
-function _edge_endpoint_lookup(model::PolytopalDiscreteModel)
-    edge_to_vertices = get_faces(get_grid_topology(model), 1, 0)
-    lookup = Dict{Tuple{Int,Int},Int}()
-    for e in 1:length(edge_to_vertices)
-        z1, z2 = view(edge_to_vertices, e)
-        lookup[_edge_key(Int(z1), Int(z2))] = e
-    end
-    return lookup
-end
 
-function _inverse_vector_map(local_to_parent::AbstractVector{<:Integer}, nparent::Integer)
-    parent_to_local = zeros(Int32, nparent)
+# --------------------------------------------------------------------------
+# Low-level helpers
+# --------------------------------------------------------------------------
+
+"""
+    _num_vertices(model)
+
+Return number of Gridap nodes.
+"""
+_num_vertices(model::PolytopalDiscreteModel) =
+    length(model.grid.node_coordinates)
+
+
+"""
+    _inverse_vector_map(local_to_parent, nparent)
+
+Given
+
+    local_to_parent[local_id] = parent_id
+
+return
+
+    parent_to_local[parent_id] = local_id
+
+with zero for parent ids not present in the local map.
+
+This is used for maps such as
+
+    parent_node_to_coarse_node
+
+where zero means that the parent node is not a coarse node.
+"""
+function _inverse_vector_map(
+    local_to_parent::AbstractVector{<:Integer},
+    nparent::Integer,
+)
+    parent_to_local = zeros(_MAT_ID_T, nparent)
+
     for (local_id, parent_id) in enumerate(local_to_parent)
-        parent_to_local[Int(parent_id)] = Int32(local_id)
+        parent_to_local[Int(parent_id)] = _MAT_ID_T(local_id)
     end
+
     return parent_to_local
 end
 
-function _mapping_pairs(local_to_parent::AbstractVector{<:Integer})
-    pairs = zeros(Int32, length(local_to_parent), 2)
-    for (local_id, parent_id) in enumerate(local_to_parent)
-        pairs[local_id, 1] = Int32(parent_id)
-        pairs[local_id, 2] = Int32(local_id)
-    end
-    return pairs
-end
 
-function _pairs_to_dict(pairs)
-    d = Dict{Int,Int}()
-    for i in axes(pairs, 1)
-        d[Int(pairs[i, 1])] = Int(pairs[i, 2])
-    end
-    return d
-end
+"""
+    _facet_chain_vertices(faces, facet_to_vertices)
 
+Recover the ordered vertex chain associated with an ordered chain of facets.
+
+Input:
+
+    faces
+        Ordered facet ids.
+
+    facet_to_vertices
+        Gridap table mapping each facet to its endpoint vertices.
+
+Output:
+
+    Vector{Int32}
+        Ordered vertex ids along the facet chain.
+
+For one facet, the output is just its two endpoint vertices. For multiple
+facets, the function walks through consecutive facets by matching the shared
+vertex.
+"""
 function _facet_chain_vertices(faces, facet_to_vertices)
-    isempty(faces) && return Int32[]
+    isempty(faces) && return _MAT_ID_T[]
+
     if length(faces) == 1
-        return Int32.(collect(view(facet_to_vertices, Int(only(faces)))))
+        return _MAT_ID_T.(collect(view(facet_to_vertices, Int(only(faces)))))
     end
 
     v1 = collect(view(facet_to_vertices, Int(faces[1])))
     v2 = collect(view(facet_to_vertices, Int(faces[2])))
+
     start = setdiff(v1, v2)
     shared = intersect(v1, v2)
-    length(start) == 1 || error("Could not determine start vertex of face chain.")
-    length(shared) == 1 || error("Consecutive faces do not share exactly one vertex.")
 
-    chain = Int32[Int32(only(start)), Int32(only(shared))]
+    length(start) == 1 ||
+        error("Could not determine start vertex of face chain.")
+
+    length(shared) == 1 ||
+        error("Consecutive faces do not share exactly one vertex.")
+
+    chain = _MAT_ID_T[
+        _MAT_ID_T(only(start)),
+        _MAT_ID_T(only(shared)),
+    ]
+
     prev = Int(only(shared))
 
     for f in faces[2:end]
         verts = collect(view(facet_to_vertices, Int(f)))
+
         if Int(verts[1]) == prev
             nxt = Int(verts[2])
         elseif Int(verts[2]) == prev
@@ -799,40 +935,141 @@ function _facet_chain_vertices(faces, facet_to_vertices)
         else
             error("Face chain is not connected at face $f.")
         end
-        push!(chain, Int32(nxt))
+
+        push!(chain, _MAT_ID_T(nxt))
         prev = nxt
     end
 
     return chain
 end
 
-function _facet_chain_length(faces, facet_to_vertices, vertex_coordinates, dim::Integer)
+
+"""
+    _facet_chain_length(faces, facet_to_vertices, vertex_coordinates, dim)
+
+Compute the total Euclidean length of a chain of facets.
+"""
+function _facet_chain_length(
+    faces,
+    facet_to_vertices,
+    vertex_coordinates,
+    dim::Integer,
+)
     L = 0.0
+
     for f in faces
         v1, v2 = view(facet_to_vertices, Int(f))
+
         x1 = vertex_coordinates[Int(v1)]
         x2 = vertex_coordinates[Int(v2)]
+
         s = 0.0
         for d in 1:dim
             s += (Float64(x2[d]) - Float64(x1[d]))^2
         end
+
         L += sqrt(s)
     end
+
     return L
 end
 
-function _table_to_cellarray(tab)
-    C = Matrix{Any}(undef, length(tab), 1)
-    for i in 1:length(tab)
-        C[i, 1] = Int32.(collect(view(tab, i)))
+
+"""
+    _table_to_ragged(tab; T=_MAT_ID_T)
+
+Convert a Gridap table-like object to compressed ragged format.
+
+Input:
+
+    tab
+        Object supporting `length(tab)` and `view(tab,i)`.
+
+Output:
+
+    data::Vector{T}
+    ptr::Vector{Int32}
+
+The logical item `i` is
+
+    data[ptr[i] : ptr[i+1]-1]
+
+The pointer array is one-based so that it can be used directly in MATLAB.
+"""
+function _table_to_ragged(tab; T = _MAT_ID_T)
+    nitems = length(tab)
+
+    ptr = Vector{_MAT_ID_T}(undef, nitems + 1)
+    ptr[1] = _MAT_ID_T(1)
+
+    total = 0
+
+    for i in 1:nitems
+        item = view(tab, i)
+        total += length(item)
+        ptr[i + 1] = _MAT_ID_T(total + 1)
     end
-    return C
+
+    data = Vector{T}(undef, total)
+
+    p = 1
+    for i in 1:nitems
+        item = view(tab, i)
+
+        for x in item
+            data[p] = T(x)
+            p += 1
+        end
+    end
+
+    return data, ptr
 end
 
-function _vector_of_vectors_to_cellarray(vv)
-    C = Matrix{Any}(undef, length(vv), 1)
-    for i in eachindex(vv)
-        C[i, 1] = Int32.(vv[i])
+
+"""
+    _vector_of_vectors_to_ragged(vv; T=_MAT_ID_T)
+
+Convert a Julia vector of vectors to compressed ragged format.
+
+Input:
+
+    vv[i]
+        Integer vector associated with item i.
+
+Output:
+
+    data::Vector{T}
+    ptr::Vector{Int32}
+
+The logical item i is
+
+    data[ptr[i] : ptr[i+1]-1]
+
+Use `T = Int32` for ids and maps.
+Use `T = Int8` only for orientation signs.
+"""
+function _vector_of_vectors_to_ragged(vv; T = _MAT_ID_T)
+    nitems = length(vv)
+
+    ptr = Vector{_MAT_ID_T}(undef, nitems + 1)
+    ptr[1] = _MAT_ID_T(1)
+
+    total = 0
+
+    for i in 1:nitems
+        total += length(vv[i])
+        ptr[i + 1] = _MAT_ID_T(total + 1)
     end
-    return C
+
+    data = Vector{T}(undef, total)
+
+    p = 1
+    for i in 1:nitems
+        for x in vv[i]
+            data[p] = T(x)
+            p += 1
+        end
+    end
+
+    return data, ptr
 end

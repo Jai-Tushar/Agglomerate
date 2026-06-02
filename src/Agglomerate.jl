@@ -26,7 +26,7 @@ include("visualize.jl")
 include("writemesh.jl")
 
 export Mesh
-export read_mesh, write_vtk, write_mesh, write_mesh_files
+export read_mesh, write_vtk, write_mesh, write_mesh_files, write_parent_model
 export get_barycenter
 export bisect
 export agglomerate, get_patch_diameter

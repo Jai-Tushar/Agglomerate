@@ -1,14 +1,42 @@
-
 ###################################################################################
-#   1. Read a fine mesh from a MAT file.
-#   2. Build an agglomerated/coarse mesh.
-#   3. Build the macro skeleton of the coarse mesh.
-#   4. Export visualization files for quick manual inspection.
-#   5. Use `write_mesh` to export the agglomerated data structure to a MAT file.
-#   6. Read the MAT file back and check that the expected top-level blocks exist.
+#   Minimal ragged write_mesh test
 #
-# This is not a deep structural test. It checks that the complete
-# workflow runs without error and that the MAT file contains the main data blocks.
+#   Current storage convention:
+#
+#       Parent mesh MAT file:
+#
+#           c4n
+#           n4e_data
+#           n4e_ptr
+#
+#       Per-H agglomerated MAT file:
+#
+#           agglomerated_model
+#           macroSkeleton
+#
+#   Variable-length lists are stored as compressed ragged arrays:
+#
+#       name_data
+#       name_ptr
+#
+#   The logical item i is:
+#
+#       name_data[name_ptr[i] : name_ptr[i+1]-1]
+#
+#   In MATLAB:
+#
+#       item_i = name_data(name_ptr(i):name_ptr(i+1)-1);
+#
+#   The per-H file does NOT store:
+#
+#       meta
+#       patch_models
+#       parent_model
+#       coarse_model
+#       expanded Gridap topology
+#       Gridap parent-edge maps
+#       derived counts such as num_nodes, num_cells, dim
+#
 ###################################################################################
 
 using Agglomerate
@@ -16,210 +44,494 @@ using DrWatson
 using MAT
 using WriteVTK
 using Gridap
-using Gridap.Geometry: get_diameter, get_polytopes
 using Test
-using Gridap: Tests
 
-@testset "Write mesh tests" begin
+# ------------------------------------------------------------------
+# Helpers for ragged arrays
+# ------------------------------------------------------------------
 
-    # ----------------------------------------------------------------------
-    # 1. Read the fine Gridap model from a MAT mesh file
-    # ----------------------------------------------------------------------
+asvec(x) = vec(x)
 
-    path = projectdir("data", "meshdata", "hLloyd_5.mat")
-    model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
+function ragged_num_items(ptr)
+    return length(asvec(ptr)) - 1
+end
 
-    # ----------------------------------------------------------------------
-    # 2. Agglomerate the fine mesh
-    # ----------------------------------------------------------------------
+function ragged_item(data, ptr, i::Integer)
+    data_v = asvec(data)
+    ptr_v = Int.(asvec(ptr))
 
-    H = 0.25
-    agglomerated_model = agglomerate(model, H)
+    first = ptr_v[Int(i)]
+    last = ptr_v[Int(i) + 1] - 1
 
-    coarse_model = agglomerated_model.coarse_model
-    patch_models = agglomerated_model.patch_models
+    return data_v[first:last]
+end
 
-    @test length(patch_models) > 0
+function check_ragged(data, ptr, nitems_expected::Integer)
+    data_v = asvec(data)
+    ptr_v = Int.(asvec(ptr))
 
-    # ----------------------------------------------------------------------
-    # 3. Write the coarse/agglomerated model to VTK for visualization
-    # ----------------------------------------------------------------------
+    @test length(ptr_v) == nitems_expected + 1
+    @test ptr_v[1] == 1
+    @test all(diff(ptr_v) .>= 0)
+    @test ptr_v[end] == length(data_v) + 1
 
-    pathfig = projectdir("data", "figures", "hLloyd_5_agg")
-    writevtk(coarse_model, pathfig)
+    return data_v, ptr_v
+end
 
-    # ----------------------------------------------------------------------
-    # 4. Build the macro skeleton
-    # ----------------------------------------------------------------------
-    #
-    # boundary_clip = true means long boundary macro-edges may be split.
-    # boundary_clip_factor controls the threshold relative to the adjacent
-    # coarse-cell diameter.
 
-    mSkeleton = build_macro_skeleton(
-        coarse_model;
-        boundary_clip = true,
-        boundary_clip_factor = 1.0,
+# ------------------------------------------------------------------
+# 1. Read the fine Gridap model from a MAT mesh file
+# ------------------------------------------------------------------
+
+meshfile = projectdir("data", "meshdata", "hLloyd_5.mat")
+model = read_mesh(meshfile, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
+
+nparent_cells = num_cells(model)
+nparent_nodes = length(model.grid.node_coordinates)
+parent_dim = num_dims(model)
+
+# ------------------------------------------------------------------
+# 2. Agglomerate the fine mesh
+# ------------------------------------------------------------------
+
+H = 0.25
+agglom = agglomerate(model, H)
+
+coarse_model = agglom.coarse_model
+partition = agglom.partition
+
+ncoarse_cells = num_cells(coarse_model)
+ncoarse_nodes = length(coarse_model.grid.node_coordinates)
+coarse_dim = num_dims(coarse_model)
+
+@test length(partition) > 0
+@test ncoarse_cells == length(partition)
+
+# ------------------------------------------------------------------
+# 3. Write coarse/agglomerated model to VTK for visual inspection
+# ------------------------------------------------------------------
+
+vtk_coarse_file = projectdir("data", "figures", "hLloyd_5_agg")
+mkpath(dirname(vtk_coarse_file))
+writevtk(coarse_model, vtk_coarse_file)
+
+# ------------------------------------------------------------------
+# 4. Build the macro skeleton
+# ------------------------------------------------------------------
+
+mskel = build_macro_skeleton(
+    coarse_model;
+    boundary_clip = true,
+    boundary_clip_factor = 1.0,
+)
+
+@test length(mskel.macro_edges) > 0
+@test length(mskel.cell_to_macro_vertices) == length(partition)
+
+nmacro_edges = length(mskel.macro_edges)
+
+# ------------------------------------------------------------------
+# 5. Write macro skeleton VTK files for visual inspection
+# ------------------------------------------------------------------
+
+vtk_macro_edges_file = projectdir("data", "figures", "hLloyd_5_macro_edges")
+write_vtk(mskel, coarse_model, vtk_macro_edges_file)
+
+vtk_macro_vertices_file = projectdir("data", "figures", "hLloyd_5_macro_vertices")
+write_vtk(mskel.cell_to_macro_vertices, coarse_model, vtk_macro_vertices_file)
+
+# ------------------------------------------------------------------
+# 6. Write compact parent mesh separately
+# ------------------------------------------------------------------
+#
+# The new write_parent_model writes exactly:
+#
+#   c4n
+#   n4e_data
+#   n4e_ptr
+#
+# No n4e cell array is written.
+
+parent_matfile = projectdir("data", "meshdata", "hLloyd_5_parent_model.mat")
+write_parent_model(parent_matfile, model)
+
+@test isfile(parent_matfile)
+
+parent_data = matread(parent_matfile)
+
+@test haskey(parent_data, "c4n")
+@test haskey(parent_data, "n4e_data")
+@test haskey(parent_data, "n4e_ptr")
+
+# Parent file should not contain old wrapper/meta/aliases/cell-array fields.
+@test !haskey(parent_data, "parent_model")
+@test !haskey(parent_data, "meta")
+@test !haskey(parent_data, "node")
+@test !haskey(parent_data, "elem")
+@test !haskey(parent_data, "n4e")
+@test !haskey(parent_data, "dim")
+@test !haskey(parent_data, "num_nodes")
+@test !haskey(parent_data, "num_cells")
+@test !haskey(parent_data, "description")
+
+# Parent file should not contain expanded Gridap topology.
+@test !haskey(parent_data, "edge")
+@test !haskey(parent_data, "cell_to_edges")
+@test !haskey(parent_data, "edge_to_cells")
+@test !haskey(parent_data, "edge_entity")
+@test !haskey(parent_data, "boundary_entities")
+@test !haskey(parent_data, "interior_entities")
+
+@test size(parent_data["c4n"], 1) == nparent_nodes
+@test size(parent_data["c4n"], 2) == parent_dim
+
+check_ragged(parent_data["n4e_data"], parent_data["n4e_ptr"], nparent_cells)
+
+# Every parent cell should have at least 3 nodes in 2D,
+# and all node ids should be valid parent-node ids.
+for K in 1:nparent_cells
+    nodes_K = ragged_item(parent_data["n4e_data"], parent_data["n4e_ptr"], K)
+
+    @test length(nodes_K) >= 3
+    @test all(nodes_K .>= 1)
+    @test all(nodes_K .<= nparent_nodes)
+end
+
+# ------------------------------------------------------------------
+# 7. Write the minimal agglomerated MAT file
+# ------------------------------------------------------------------
+
+agglom_matfile = projectdir("data", "meshdata", "hLloyd_5_agglomerated.mat")
+
+write_mesh(
+    agglom_matfile,
+    agglom,
+    mskel;
+    include_parent_model = false,
+)
+
+@test isfile(agglom_matfile)
+
+# ------------------------------------------------------------------
+# 8. Read the MAT file back and check top-level blocks
+# ------------------------------------------------------------------
+
+data = matread(agglom_matfile)
+
+@test haskey(data, "agglomerated_model")
+@test haskey(data, "macroSkeleton")
+
+# No metadata and no patch models.
+@test !haskey(data, "meta")
+@test !haskey(data, "patch_models")
+
+ag_data = data["agglomerated_model"]
+skel_data = data["macroSkeleton"]
+
+# ------------------------------------------------------------------
+# 9. Check minimal agglomerated-model fields
+# ------------------------------------------------------------------
+
+@test haskey(ag_data, "coarse_c4n")
+@test haskey(ag_data, "coarse_n4e_data")
+@test haskey(ag_data, "coarse_n4e_ptr")
+
+@test haskey(ag_data, "coarse_cell_to_parent_cells_data")
+@test haskey(ag_data, "coarse_cell_to_parent_cells_ptr")
+
+@test haskey(ag_data, "parent_cell_to_coarse_cell")
+
+@test haskey(ag_data, "coarse_node_to_parent_node")
+@test haskey(ag_data, "parent_node_to_coarse_node")
+
+@test haskey(ag_data, "coarse_elem_parent_nodes_data")
+@test haskey(ag_data, "coarse_elem_parent_nodes_ptr")
+
+# These were removed by design.
+@test !haskey(ag_data, "coarse_model")
+@test !haskey(ag_data, "parent_model")
+@test !haskey(ag_data, "parent_c4n")
+@test !haskey(ag_data, "parent_n4e")
+@test !haskey(ag_data, "parent_n4e_data")
+@test !haskey(ag_data, "parent_n4e_ptr")
+
+@test !haskey(ag_data, "coarse_n4e")
+@test !haskey(ag_data, "coarse_cell_to_parent_cells")
+@test !haskey(ag_data, "coarse_elem_parent_nodes")
+
+@test !haskey(ag_data, "num_parent_cells")
+@test !haskey(ag_data, "num_parent_nodes")
+@test !haskey(ag_data, "num_coarse_cells")
+@test !haskey(ag_data, "num_coarse_nodes")
+
+@test !haskey(ag_data, "contains_parent_model")
+@test !haskey(ag_data, "contains_parent_edge_maps")
+
+# Gridap parent-edge maps should not be stored.
+@test !haskey(ag_data, "coarse_edge_to_parent_edge")
+@test !haskey(ag_data, "parent_edge_to_coarse_edge")
+@test !haskey(ag_data, "coarse_cell_to_parent_edges")
+
+# ------------------------------------------------------------------
+# 10. Check basic size consistency of agglomerated-model data
+# ------------------------------------------------------------------
+
+@test size(ag_data["coarse_c4n"], 1) == ncoarse_nodes
+@test size(ag_data["coarse_c4n"], 2) == coarse_dim
+
+check_ragged(
+    ag_data["coarse_n4e_data"],
+    ag_data["coarse_n4e_ptr"],
+    ncoarse_cells,
+)
+
+check_ragged(
+    ag_data["coarse_cell_to_parent_cells_data"],
+    ag_data["coarse_cell_to_parent_cells_ptr"],
+    ncoarse_cells,
+)
+
+check_ragged(
+    ag_data["coarse_elem_parent_nodes_data"],
+    ag_data["coarse_elem_parent_nodes_ptr"],
+    ncoarse_cells,
+)
+
+@test length(asvec(ag_data["parent_cell_to_coarse_cell"])) == nparent_cells
+@test length(asvec(ag_data["coarse_node_to_parent_node"])) == ncoarse_nodes
+@test length(asvec(ag_data["parent_node_to_coarse_node"])) == nparent_nodes
+
+# Every coarse cell should have at least 3 coarse nodes.
+for D in 1:ncoarse_cells
+    nodes_D = ragged_item(
+        ag_data["coarse_n4e_data"],
+        ag_data["coarse_n4e_ptr"],
+        D,
     )
 
-    @test length(mSkeleton.macro_edges) > 0
-    @test length(mSkeleton.cell_to_macro_vertices) == length(patch_models)
+    @test length(nodes_D) >= 3
+    @test all(nodes_D .>= 1)
+    @test all(nodes_D .<= ncoarse_nodes)
+end
 
-    # ----------------------------------------------------------------------
-    # 5. Write macro edges and macro vertices to VTK for visualization
-    # ----------------------------------------------------------------------
+# Every coarse cell should contain at least one parent cell.
+for D in 1:ncoarse_cells
+    parent_cells_D = ragged_item(
+        ag_data["coarse_cell_to_parent_cells_data"],
+        ag_data["coarse_cell_to_parent_cells_ptr"],
+        D,
+    )
 
-    path_macro_edges = projectdir("data", "figures", "hLloyd_5_macro_edges")
-    write_vtk(mSkeleton, coarse_model, path_macro_edges)
+    @test length(parent_cells_D) > 0
+    @test all(parent_cells_D .>= 1)
+    @test all(parent_cells_D .<= nparent_cells)
+end
 
-    path_macro_vertices = projectdir("data", "figures", "hLloyd_5_macro_vertices")
-    write_vtk(mSkeleton.cell_to_macro_vertices, coarse_model, path_macro_vertices)
+# Every coarse cell boundary loop should have at least three parent nodes.
+for D in 1:ncoarse_cells
+    bd_nodes_D = ragged_item(
+        ag_data["coarse_elem_parent_nodes_data"],
+        ag_data["coarse_elem_parent_nodes_ptr"],
+        D,
+    )
 
-    # ----------------------------------------------------------------------
-    # 6. Write the agglomerated model, patch models, and macro skeleton to MAT
-    # ----------------------------------------------------------------------
-    #
-    # The MAT file should contain:
-    #
-    #   agglomerated_model
-    #       parent_model
-    #       coarse_model
-    #       coarse/fine cell maps
-    #       coarse/fine node maps
-    #       coarse/fine edge maps
-    #
-    #   patch_models
-    #       local patch meshes
-    #       local-to-parent cell/node/edge maps
-    #       boundary/interface information
-    #
-    #   macroSkeleton
-    #       macro edges
-    #       macro vertices
-    #       macro-edge chains in coarse and parent numbering
-    #
-    #   meta
-    #       format/indexing description
+    @test length(bd_nodes_D) >= 3
+    @test all(bd_nodes_D .>= 1)
+    @test all(bd_nodes_D .<= nparent_nodes)
+end
 
-    pathmat = projectdir("data", "meshdata", "hLloyd_5_agglomerated.mat")
-    write_mesh(pathmat, agglomerated_model, mSkeleton)
+# parent_cell_to_coarse_cell should use valid coarse-cell ids.
+parent_to_coarse = asvec(ag_data["parent_cell_to_coarse_cell"])
 
-    @test isfile(pathmat)
+@test all(parent_to_coarse .>= 1)
+@test all(parent_to_coarse .<= ncoarse_cells)
 
-    # ----------------------------------------------------------------------
-    # 7. Read the MAT file back and check the exported structure
-    # ----------------------------------------------------------------------
+# parent_node_to_coarse_node uses zero as sentinel.
+parent_node_to_coarse_node = asvec(ag_data["parent_node_to_coarse_node"])
 
-    data = matread(pathmat)
+@test all(parent_node_to_coarse_node .>= 0)
+@test all(parent_node_to_coarse_node .<= ncoarse_nodes)
 
-    @test haskey(data, "agglomerated_model")
-    @test haskey(data, "patch_models")
-    @test haskey(data, "macroSkeleton")
-    @test haskey(data, "meta")
+# coarse_node_to_parent_node should use valid parent-node ids.
+coarse_node_to_parent_node = asvec(ag_data["coarse_node_to_parent_node"])
 
-    agglom_data = data["agglomerated_model"]
-    patch_data = data["patch_models"]
-    skeleton_data = data["macroSkeleton"]
+@test all(coarse_node_to_parent_node .>= 1)
+@test all(coarse_node_to_parent_node .<= nparent_nodes)
 
-    # ----------------------------------------------------------------------
-    # 8. Check essential agglomerated-model fields
-    # ----------------------------------------------------------------------
+# ------------------------------------------------------------------
+# 11. Check minimal macro-skeleton fields
+# ------------------------------------------------------------------
 
-    @test haskey(agglom_data, "parent_model")
-    @test haskey(agglom_data, "coarse_model")
+@test haskey(skel_data, "macro_edge_table")
 
-    @test haskey(agglom_data, "coarse_cell_to_parent_cells")
-    @test haskey(agglom_data, "parent_cell_to_coarse_cell")
+@test haskey(skel_data, "macro_edge_coarse_nodes_data")
+@test haskey(skel_data, "macro_edge_coarse_nodes_ptr")
 
-    @test haskey(agglom_data, "coarse_node_to_parent_node")
-    @test haskey(agglom_data, "parent_node_to_coarse_node")
+@test haskey(skel_data, "macro_edge_parent_nodes_data")
+@test haskey(skel_data, "macro_edge_parent_nodes_ptr")
 
-    @test haskey(agglom_data, "coarse_edge_to_parent_edge")
-    @test haskey(agglom_data, "parent_edge_to_coarse_edge")
+@test haskey(skel_data, "macro_edge_vertices_data")
+@test haskey(skel_data, "macro_edge_vertices_ptr")
 
-    @test haskey(agglom_data, "coarse_elem_parent_nodes")
-    @test haskey(agglom_data, "coarse_cell_to_parent_edges")
+@test haskey(skel_data, "macro_edge_measure")
 
-    # Check that common mesh fields are also written.
-    @test haskey(agglom_data["parent_model"], "node")
-    @test haskey(agglom_data["parent_model"], "elem")
-    @test haskey(agglom_data["parent_model"], "edge")
-    @test haskey(agglom_data["parent_model"], "edge_entity")
-    @test haskey(agglom_data["parent_model"], "boundary_entities")
-    @test haskey(agglom_data["parent_model"], "interior_entities")
+@test haskey(skel_data, "cell_to_macro_edges_data")
+@test haskey(skel_data, "cell_to_macro_edges_ptr")
 
-    @test haskey(agglom_data["coarse_model"], "node")
-    @test haskey(agglom_data["coarse_model"], "elem")
-    @test haskey(agglom_data["coarse_model"], "edge")
-    @test haskey(agglom_data["coarse_model"], "edge_entity")
-    @test haskey(agglom_data["coarse_model"], "boundary_entities")
-    @test haskey(agglom_data["coarse_model"], "interior_entities")
+@test haskey(skel_data, "cell_to_macro_vertices_data")
+@test haskey(skel_data, "cell_to_macro_vertices_ptr")
 
-    # ----------------------------------------------------------------------
-    # 9. Check patch model block
-    # ----------------------------------------------------------------------
+@test haskey(skel_data, "cell_to_orientations_data")
+@test haskey(skel_data, "cell_to_orientations_ptr")
 
-    @test length(vec(patch_data)) == length(patch_models)
+@test haskey(skel_data, "macro_vertices")
+@test haskey(skel_data, "macro_vertex_parent_nodes")
+@test haskey(skel_data, "macro_vertex_coordinates")
 
-    first_patch = vec(patch_data)[1]
+# Removed by design.
+@test !haskey(skel_data, "num_macro_edges")
+@test !haskey(skel_data, "num_macro_vertices")
+@test !haskey(skel_data, "contains_parent_edge_maps")
 
-    @test haskey(first_patch, "mesh")
-    @test haskey(first_patch, "gridap_restricted_mesh")
+# Old cell-array / edge-numbering-dependent fields should not exist.
+@test !haskey(skel_data, "macro_edge_coarse_nodes")
+@test !haskey(skel_data, "macro_edge_parent_nodes")
+@test !haskey(skel_data, "macro_edge_vertices")
 
-    @test haskey(first_patch, "local_cell_to_parent_cell")
-    @test haskey(first_patch, "parent_cell_to_local_cell")
+@test !haskey(skel_data, "cell_to_macro_edges")
+@test !haskey(skel_data, "cell_to_macro_vertices")
+@test !haskey(skel_data, "cell_to_orientations")
 
-    @test haskey(first_patch, "local_node_to_parent_node")
-    @test haskey(first_patch, "parent_node_to_local_node")
+@test !haskey(skel_data, "macro_edge_faces")
+@test !haskey(skel_data, "macro_edge_coarse_edges")
+@test !haskey(skel_data, "macro_edge_parent_edges")
+@test !haskey(skel_data, "coarse_edge_to_parent_edge")
+@test !haskey(skel_data, "parent_edge_to_coarse_edge")
+@test !haskey(skel_data, "face_to_macro_edge")
+@test !haskey(skel_data, "coarse_edge_to_macro_edge")
 
-    @test haskey(first_patch, "local_edge_to_parent_edge")
-    @test haskey(first_patch, "parent_edge_to_local_edge")
+# ------------------------------------------------------------------
+# 12. Check macro-skeleton size consistency
+# ------------------------------------------------------------------
 
-    @test haskey(first_patch, "boundary_edges_parent")
-    @test haskey(first_patch, "boundary_edges_local")
-    @test haskey(first_patch, "boundary_nodes_parent")
-    @test haskey(first_patch, "boundary_nodes_local")
-    @test haskey(first_patch, "boundary_loop_parent")
-    @test haskey(first_patch, "boundary_loop_local")
+macro_vertices = asvec(skel_data["macro_vertices"])
+nmacro_vertices = length(macro_vertices)
 
-    @test haskey(first_patch, "physical_boundary_edges_parent")
-    @test haskey(first_patch, "physical_boundary_edges_local")
-    @test haskey(first_patch, "interface_boundary_edges_parent")
-    @test haskey(first_patch, "interface_boundary_edges_local")
+@test nmacro_edges > 0
+@test nmacro_vertices > 0
 
-    @test haskey(first_patch, "diameter")
+@test size(skel_data["macro_edge_table"], 1) == nmacro_edges
+@test size(skel_data["macro_edge_table"], 2) == 7
 
-    # ----------------------------------------------------------------------
-    # 10. Check macro-skeleton block
-    # ----------------------------------------------------------------------
+@test length(asvec(skel_data["macro_edge_measure"])) == nmacro_edges
 
-    @test haskey(skeleton_data, "macro_edge_table")
+check_ragged(
+    skel_data["macro_edge_coarse_nodes_data"],
+    skel_data["macro_edge_coarse_nodes_ptr"],
+    nmacro_edges,
+)
 
-    @test haskey(skeleton_data, "macro_edge_faces")
-    @test haskey(skeleton_data, "macro_edge_coarse_edges")
-    @test haskey(skeleton_data, "macro_edge_parent_edges")
+check_ragged(
+    skel_data["macro_edge_parent_nodes_data"],
+    skel_data["macro_edge_parent_nodes_ptr"],
+    nmacro_edges,
+)
 
-    @test haskey(skeleton_data, "macro_edge_coarse_nodes")
-    @test haskey(skeleton_data, "macro_edge_parent_nodes")
+check_ragged(
+    skel_data["macro_edge_vertices_data"],
+    skel_data["macro_edge_vertices_ptr"],
+    nmacro_edges,
+)
 
-    @test haskey(skeleton_data, "macro_edge_vertices")
-    @test haskey(skeleton_data, "macro_edge_measure")
+check_ragged(
+    skel_data["cell_to_macro_edges_data"],
+    skel_data["cell_to_macro_edges_ptr"],
+    ncoarse_cells,
+)
 
-    @test haskey(skeleton_data, "coarse_edge_to_parent_edge")
-    @test haskey(skeleton_data, "parent_edge_to_coarse_edge")
+check_ragged(
+    skel_data["cell_to_macro_vertices_data"],
+    skel_data["cell_to_macro_vertices_ptr"],
+    ncoarse_cells,
+)
 
-    @test haskey(skeleton_data, "face_to_macro_edge")
-    @test haskey(skeleton_data, "coarse_edge_to_macro_edge")
+check_ragged(
+    skel_data["cell_to_orientations_data"],
+    skel_data["cell_to_orientations_ptr"],
+    ncoarse_cells,
+)
 
-    @test haskey(skeleton_data, "cell_to_macro_edges")
-    @test haskey(skeleton_data, "cell_to_macro_vertices")
-    @test haskey(skeleton_data, "cell_to_orientations")
+@test length(asvec(skel_data["macro_vertex_parent_nodes"])) == nmacro_vertices
+@test size(skel_data["macro_vertex_coordinates"], 1) == nmacro_vertices
+@test size(skel_data["macro_vertex_coordinates"], 2) == coarse_dim
 
-    @test haskey(skeleton_data, "macro_vertices")
-    @test haskey(skeleton_data, "macro_vertex_parent_nodes")
-    @test haskey(skeleton_data, "macro_vertex_coordinates")
+# Every macro edge should have at least two coarse nodes and two parent nodes.
+for m in 1:nmacro_edges
+    coarse_nodes_m = ragged_item(
+        skel_data["macro_edge_coarse_nodes_data"],
+        skel_data["macro_edge_coarse_nodes_ptr"],
+        m,
+    )
 
-    @test haskey(skeleton_data, "num_macro_edges")
-    @test haskey(skeleton_data, "num_macro_vertices")
+    parent_nodes_m = ragged_item(
+        skel_data["macro_edge_parent_nodes_data"],
+        skel_data["macro_edge_parent_nodes_ptr"],
+        m,
+    )
 
+    @test length(coarse_nodes_m) >= 2
+    @test length(parent_nodes_m) >= 2
+    @test length(coarse_nodes_m) == length(parent_nodes_m)
+
+    @test all(coarse_nodes_m .>= 1)
+    @test all(coarse_nodes_m .<= ncoarse_nodes)
+
+    @test all(parent_nodes_m .>= 1)
+    @test all(parent_nodes_m .<= nparent_nodes)
+end
+
+# Macro-edge ids in cell_to_macro_edges should be valid.
+for D in 1:ncoarse_cells
+    macro_edges_D = ragged_item(
+        skel_data["cell_to_macro_edges_data"],
+        skel_data["cell_to_macro_edges_ptr"],
+        D,
+    )
+
+    @test length(macro_edges_D) > 0
+    @test all(macro_edges_D .>= 1)
+    @test all(macro_edges_D .<= nmacro_edges)
+end
+
+# Macro-vertex ids are coarse-node ids, so they should be valid coarse-node ids.
+@test all(macro_vertices .>= 1)
+@test all(macro_vertices .<= ncoarse_nodes)
+
+macro_vertex_parent_nodes = asvec(skel_data["macro_vertex_parent_nodes"])
+
+@test all(macro_vertex_parent_nodes .>= 1)
+@test all(macro_vertex_parent_nodes .<= nparent_nodes)
+
+# Cell-to-macro-vertices should contain valid coarse-node ids.
+for D in 1:ncoarse_cells
+    macro_vertices_D = ragged_item(
+        skel_data["cell_to_macro_vertices_data"],
+        skel_data["cell_to_macro_vertices_ptr"],
+        D,
+    )
+
+    @test length(macro_vertices_D) > 0
+    @test all(macro_vertices_D .>= 1)
+    @test all(macro_vertices_D .<= ncoarse_nodes)
+end
+
+# Orientations should be signs.
+for D in 1:ncoarse_cells
+    orientations_D = ragged_item(
+        skel_data["cell_to_orientations_data"],
+        skel_data["cell_to_orientations_ptr"],
+        D,
+    )
+
+    @test all(abs.(orientations_D) .== 1)
 end
