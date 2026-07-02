@@ -32,6 +32,6 @@ export bisect
 export agglomerate, get_patch_diameter
 export MacroEdge, MacroSkeleton
 export build_macro_skeleton
-export get_measure
+export get_measure, get_centroid
 
 end # module

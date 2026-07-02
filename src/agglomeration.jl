@@ -23,7 +23,10 @@ function get_patch_boundary(model::PolytopalDiscreteModel, cluster::Vector{Int})
 
     boundary_nodes  = Int[]
     boundary_facets = Int[]
-
+    
+    # if nactive == 1: facet is on patch boundary
+    # if nactive == 2: facet is inside the patch
+    # if nactive == 0: facet does not touch the patch
     for facet in candidate_facets
         neighboring_cells = facet_to_cells[facet]
         nactive = count(cell -> active[cell], neighboring_cells)
@@ -56,6 +59,26 @@ function get_patch_diameter(model::PolytopalDiscreteModel)
     return get_diameter(bd.coordinates)
 end
 
+
+function agglomerate(
+    model::PolytopalDiscreteModel,
+    H::Real;
+    kwargs...
+)
+    partition = _agglomerate(
+        model,
+        compute_graph(get_grid_topology(model), 2, 1; self_loops=false),
+        get_barycenter(model, Agglomerate.Centroid()),
+        collect(1:num_cells(model)),
+        H;
+        kwargs...
+    )
+
+    patch_models = [restrict(model, cluster) for cluster in partition]
+    coarse_model = build_coarse_model(model, partition)
+
+    return AgglomerationOutput(model, partition, patch_models, coarse_model)
+end
 
 function _agglomerate(
     model::PolytopalDiscreteModel,
@@ -243,22 +266,3 @@ function build_coarse_model(model::PolytopalDiscreteModel, partition::Vector{Vec
     return PolytopalDiscreteModel(grid_c, topo_c, labels_c)
 end
 
-function agglomerate(
-    model::PolytopalDiscreteModel,
-    H::Real;
-    kwargs...
-)
-    partition = _agglomerate(
-        model,
-        compute_graph(get_grid_topology(model), 2, 1; self_loops=false),
-        get_barycenter(model, Agglomerate.Centroid()),
-        collect(1:num_cells(model)),
-        H;
-        kwargs...
-    )
-
-    patch_models = [restrict(model, cluster) for cluster in partition]
-    coarse_model = build_coarse_model(model, partition)
-
-    return AgglomerationOutput(model, partition, patch_models, coarse_model)
-end
