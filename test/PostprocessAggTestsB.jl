@@ -100,6 +100,22 @@ function _pathfinder(parent_model::PolytopalDiscreteModel, source_cell, target_c
     A = cell_centroids[source_cell]
     B = cell_centroids[target_cell]
 
+#     explain_source_exits(
+#     graph,
+#     local_source_cell,
+#     source_cell,
+#     target_cell,
+#     used_parent_cells,
+#     used_seed_cell_facets,
+#     local_cell_to_parent_cell,
+#     local_cell_to_facets,
+#     local_facet_to_cells,
+#     local_facet_to_parent_facet,
+#     cell_centroids,
+#     A,
+#     B,
+# )
+
     nlocal_cells   = length(local_cell_to_parent_cell) 
     visited  = falses(nlocal_cells)
     previous = zeros(Int, nlocal_cells)
@@ -126,7 +142,7 @@ function _pathfinder(parent_model::PolytopalDiscreteModel, source_cell, target_c
 
             visited[local_next] && continue
 
-            is_transisiton_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet) || continue
+            is_transition_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet) || continue
 
             visited[local_next]  = true
             previous[local_next] = local_current
@@ -245,7 +261,7 @@ end
     3. If the move leaves the current source cell, then the source facet used for this move must not have been used before.
     4. If the move enters the current target cell, then the target facet used for this move must not havebeen used before
 """
-function is_transisiton_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+function is_transition_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
 
     parent_current = local_cell_to_parent_cell[local_current]
     parent_next    = local_cell_to_parent_cell[local_next]
@@ -671,6 +687,104 @@ function build_dual_partition(dual_parent_data, path_data)
 end
 
 
+# function explain_source_exits(
+#     graph,
+#     local_source_cell,
+#     source_cell,
+#     target_cell,
+#     used_parent_cells,
+#     used_seed_cell_facets,
+#     local_cell_to_parent_cell,
+#     local_cell_to_facets,
+#     local_facet_to_cells,
+#     local_facet_to_parent_facet,
+#     cell_centroids,
+#     A,
+#     B,
+# )
+
+#     println()
+#     println("Source cell = ", source_cell)
+#     println("Target cell = ", target_cell)
+
+#     used_source_facets =
+#         get(used_seed_cell_facets, Int32(source_cell), Set{Int32}())
+
+#     println("Used source facets = ", used_source_facets)
+
+#     source_neighbors =
+#         collect(neighbors(graph, local_source_cell))
+
+#     sort!(
+#         source_neighbors;
+#         by = local_next -> neighbor_score(
+#             local_source_cell,
+#             local_next,
+#             local_cell_to_parent_cell,
+#             cell_centroids,
+#             A,
+#             B,
+#         ),
+#     )
+
+#     println("Candidate exits from source:")
+
+#     for local_next in source_neighbors
+
+#         parent_next =
+#             Int32(local_cell_to_parent_cell[local_next])
+
+#         parent_facet =
+#             shared_parent_facet(
+#                 local_source_cell,
+#                 local_next,
+#                 local_cell_to_facets,
+#                 local_facet_to_cells,
+#                 local_facet_to_parent_facet,
+#             )
+
+#         facet_is_used =
+#             parent_facet in used_source_facets
+
+#         cell_is_used =
+#             parent_next in used_parent_cells
+
+#         allowed =
+#             is_transition_allowed(
+#                 local_source_cell,
+#                 local_next,
+#                 source_cell,
+#                 target_cell,
+#                 used_parent_cells,
+#                 used_seed_cell_facets,
+#                 local_cell_to_parent_cell,
+#                 local_cell_to_facets,
+#                 local_facet_to_cells,
+#                 local_facet_to_parent_facet,
+#             )
+
+#         println(
+#             "  local_next = ", local_next,
+#             ", parent_next = ", parent_next,
+#             ", parent_facet = ", parent_facet,
+#             ", facet_is_used = ", facet_is_used,
+#             ", cell_is_used = ", cell_is_used,
+#             ", allowed = ", allowed,
+#             ", score = ", neighbor_score(
+#                 local_source_cell,
+#                 local_next,
+#                 local_cell_to_parent_cell,
+#                 cell_centroids,
+#                 A,
+#                 B,
+#             ),
+#         )
+#     end
+
+#     println()
+# end
+
+
 
 path  = projectdir("data", "meshdata", "hLloyd_5.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
@@ -691,20 +805,23 @@ Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloy
 path_data = pathfinder(agg_model, mSkel; short_edge_factor = 0.25)
 all_path_cells = unique(Int.(reduce(vcat, path_data[2]; init = Int32[])))
 path_model = restrict(agg_model.parent_model,all_path_cells)
-writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
+Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
 
 
 dual_parent_data = build_dual_parent_model(agg_model.parent_model)
 pathfig = projectdir("data", "figures", "hLloyd_5_dual_parent_model")
-writevtk(dual_parent_data[1],pathfig)
+Gridap.Visualization.writevtk(dual_parent_data[1],pathfig)
 
 dual_partition = build_dual_partition(dual_parent_data, path_data)
 dual_patch_models = [restrict(dual_parent_data[1], cluster) for cluster in dual_partition]
 dual_coarse_model = Agglomerate.build_coarse_model(dual_parent_data[1], dual_partition)
 pathfig = projectdir("data", "figures", "hLloyd_5_dual_agg")
-writevtk(dual_coarse_model,pathfig)
+Gridap.Visualization.writevtk(dual_coarse_model,pathfig)
 mkpath(projectdir("data", "figures", "hLloyd_5_dual_patch_models"))
 for (i, dual_patch_model) in enumerate(dual_patch_models)
     pathpatch = projectdir("data", "figures", "hLloyd_5_dual_patch_models", "patch_model_$i")
-    writevtk(dual_patch_model, pathpatch)
+    Gridap.Visualization.writevtk(dual_patch_model, pathpatch)
 end
+
+
+
