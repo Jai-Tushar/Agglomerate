@@ -155,6 +155,22 @@ function _pathfinder(parent_model::PolytopalDiscreteModel, source_cell, target_c
 
     local_path  = reconstruct_local_path(previous,local_source_cell,local_target_cell)
 
+    explain_path_choices(
+    local_path,
+    graph,
+    source_cell,
+    target_cell,
+    used_parent_cells,
+    used_seed_cell_facets,
+    local_cell_to_parent_cell,
+    local_cell_to_facets,
+    local_facet_to_cells,
+    local_facet_to_parent_facet,
+    cell_centroids,
+    A,
+    B,
+)
+
     parent_path = _parent_path(local_path, local_cell_to_parent_cell)
 
     path_endpoint_facets = _endpoint_facets(local_path, local_cell_to_facets,     local_facet_to_cells, local_facet_to_parent_facet)
@@ -331,7 +347,7 @@ function neighbor_score(local_current, local_next, local_cell_to_parent_cell, ce
     # Prefer centroids close to the target centroid B
     distance_to_target = _distance(P_next, B)
 
-    return (backward_penalty, distance_from_segment, distance_to_target)
+    return (distance_from_segment, backward_penalty, distance_to_target)
 end
 
 
@@ -784,7 +800,88 @@ end
 #     println()
 # end
 
+function explain_path_choices(
+    local_path,
+    graph,
+    source_cell,
+    target_cell,
+    used_parent_cells,
+    used_seed_cell_facets,
+    local_cell_to_parent_cell,
+    local_cell_to_facets,
+    local_facet_to_cells,
+    local_facet_to_parent_facet,
+    cell_centroids,
+    A,
+    B,
+)
 
+    println()
+    println("Explaining chosen path:")
+
+    for r in 1:(length(local_path)-1)
+
+        local_current = local_path[r]
+        chosen_next = local_path[r+1]
+
+        println()
+        println("current local cell = ", local_current)
+        println("chosen next local cell = ", chosen_next)
+
+        candidate_neighbors = collect(neighbors(graph, local_current))
+
+        sort!(
+            candidate_neighbors;
+            by = local_next -> neighbor_score(
+                local_current,
+                local_next,
+                local_cell_to_parent_cell,
+                cell_centroids,
+                A,
+                B,
+            ),
+        )
+
+        for local_next in candidate_neighbors
+
+            parent_next = local_cell_to_parent_cell[local_next]
+            score = neighbor_score(
+                local_current,
+                local_next,
+                local_cell_to_parent_cell,
+                cell_centroids,
+                A,
+                B,
+            )
+
+            allowed =
+                is_transition_allowed(
+                    local_current,
+                    local_next,
+                    source_cell,
+                    target_cell,
+                    used_parent_cells,
+                    used_seed_cell_facets,
+                    local_cell_to_parent_cell,
+                    local_cell_to_facets,
+                    local_facet_to_cells,
+                    local_facet_to_parent_facet,
+                )
+
+            marker = local_next == chosen_next ? "  <-- chosen" : ""
+
+            println(
+                "  next = ", local_next,
+                ", parent_next = ", parent_next,
+                ", allowed = ", allowed,
+                ", score = ", score,
+                marker,
+            )
+        end
+    end
+
+    println()
+end
 
 path  = projectdir("data", "meshdata", "hLloyd_5.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
