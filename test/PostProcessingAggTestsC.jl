@@ -787,38 +787,38 @@ function build_dual_partition(dual_parent_data, path_data)
     return dual_partition
 end
 
-path  = projectdir("data", "meshdata", "hLloyd_6.mat")
+path  = projectdir("data", "meshdata", "hLloyd_5.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
 H = 0.5
 agg_model = agglomerate(model, H)
 mSkel = build_macro_skeleton(agg_model.coarse_model; boundary_clip = true, boundary_clip_factor = 1.0)
 
-pathfig = projectdir("data", "figures", "hLloyd_6_agg")
+pathfig = projectdir("data", "figures", "hLloyd_5_agg")
 Gridap.Visualization.writevtk(agg_model.coarse_model,pathfig)
-pathfine = projectdir("data", "figures", "hLloyd_6_fine")
+pathfine = projectdir("data", "figures", "hLloyd_5_fine")
 Gridap.Visualization.writevtk(agg_model.parent_model,pathfine)
 
 seedCells = choose_center_cells(agg_model, get_centroid(agg_model.parent_model, 2))
 center_model = restrict(agg_model.parent_model, seedCells)
-Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_6_center_cells"))
+Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_5_center_cells"))
 
 path_data = greedy_pathfinder(agg_model, mSkel; short_edge_factor = 0.25)
 all_path_cells = unique(Int.(reduce(vcat, path_data[2]; init = Int32[])))
 path_model = restrict(agg_model.parent_model,all_path_cells)
-Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_6_all_path_cells"))
+Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
 
 dual_parent_data = build_dual_parent_model(agg_model.parent_model)
-pathfig = projectdir("data", "figures", "hLloyd_6_dual_parent_model")
+pathfig = projectdir("data", "figures", "hLloyd_5_dual_parent_model")
 Gridap.Visualization.writevtk(dual_parent_data[1],pathfig)
 
 dual_partition = build_dual_partition(dual_parent_data, path_data)
 dual_patch_models = [restrict(dual_parent_data[1], cluster) for cluster in dual_partition]
 dual_coarse_model = Agglomerate.build_coarse_model(dual_parent_data[1], dual_partition)
-pathfig = projectdir("data", "figures", "hLloyd_6_dual_agg")
+pathfig = projectdir("data", "figures", "hLloyd_5_dual_agg")
 Gridap.Visualization.writevtk(dual_coarse_model,pathfig)
-mkpath(projectdir("data", "figures", "hLloyd_6_dual_patch_models"))
+mkpath(projectdir("data", "figures", "hLloyd_5_dual_patch_models"))
 for (i, dual_patch_model) in enumerate(dual_patch_models)
-    pathpatch = projectdir("data", "figures", "hLloyd_6_dual_patch_models", "patch_model_$i")
+    pathpatch = projectdir("data", "figures", "hLloyd_5_dual_patch_models", "patch_model_$i")
     Gridap.Visualization.writevtk(dual_patch_model, pathpatch)
 end
