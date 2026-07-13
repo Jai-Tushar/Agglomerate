@@ -7,74 +7,39 @@ using Gridap.Geometry: PolytopalGridTopology, PolytopalGrid, FaceLabeling, Point
 using Graphs: SimpleGraph, rem_edge!, connected_components, neighbors
 using Gridap.Arrays: Table, lazy_map, Broadcasting
 
-
 """
-    greedy_pathfinder(agg_model, mSkel; short_edge_factor = 0.25)
+    greed_pathfinder(agg_model, mSkel; short_edge_factor = 0.25, boundary_short_edge_factor = nothing, center_cell_method = :closest_to_center, center_search_layers = 2, atol = 1e-12)
 
-Build centroid-to-centroid paths using a purely greedy pathfinder.
-This function is the outer driver. It loops over the admissible interior macro
-edges of the agglomerated mesh and constructs one path for each accepted macro
-edge.
+    Construct the interior and boundary paths that define the coarse skeleton of the dual agglomerated mesh.
 
-For an interior macro edge between coarse cells `D_i` and `D_j`, the path joins
+    The construction has 3 stages
 
-    seed_cells[i]  --->  seed_cells[j]
+    Stage 1. For every "admissible" interior macro edge separating primal coarse cells D_i and D_j, construct a path
+                                 seed_cells[i] ----> seed_cells[j]
+             inside the subdomain patch partition[i] U partition [j].           
+             
+             An interior macro edge is admissible when it satisfies `short_edge_factor * min(H_i, H_j) < length(macro_edge)`, where H_i and H_j are the diameters of the coarse cells D_i and D_j.
+             
+             Then the path is constructed by `_greedy_pathfinder`.  The greedy pathfinder uses the following idea:
+             from the current cell, sort all admissible neighbors using `neighbor_score`, move immediately to the first admissible neighbor; if no admissible neighbor is available, the path construction fails.
+             If the path construction fails, skip this macro edge and continue with the next one. Once a path is accepted, mark its cells as used. Also mark the source and target facets used by this path, so that later paths
+             may reuse the same seed cell but not through the same facet.
+    
+    Stage 2. For every boundary coarse_cell and every distinct macro_vertex belonging to that cell, construct a path from the coarse_sell to a fine_cell touching that macro_vertex using `_greedy_pathfinder`. The path is completed by the dual edge joining the centroid of the target fine cell to the centroid of the selected physical boundary fine facet.
 
-inside the full two-subdomain patch
-
-    partition[i] U partition[j].
-
-Algorithm
----------
-For each macro edge:
-
-1. Skip the edge if it is not an interior macro edge.
-
-2. Skip the edge if its length is too small compared with the local coarse
-   diameter. This is controlled by `short_edge_factor`.
-
-3. Define the source and target fine cells:
-
-       source_cell = seed_cells[i]
-       target_cell = seed_cells[j]
-
-4. Define the search patch:
-
-       full_patch = partition[i] U partition[j]
-
-5. Call `_greedy_pathfinder`.
-
-   The inner greedy pathfinder uses the following idea:
-
-       from the current cell, sort all admissible neighbors using `neighbor_score`;
-       move immediately to the first admissible neighbor;
-       if no admissible neighbor is available, the path construction fails.
-
-6. If the path construction fails, skip this macro edge and continue with the next one.
-
-7. Once a path is accepted, mark its cells as used.
-
-8. Also mark the source and target facets used by this path, so that later paths
-   may reuse the same seed cell but not through the same facet.
-
-Returns
--------
-A pair
-
-    (active_macro_edges, path_cells)
-
-where
-
-    active_macro_edges[k]  is the id of an accepted macro edge,
-    path_cells[k]          is the corresponding path written in parent cell ids.
-
-Macro edges for which the greedy pathfinder fails are skipped and therefore do
-not appear in `active_macro_edges` or `path_cells`.
+    Stage 3. Two neighboring boundary coarse cells may construct two paths towarxds the same macro vertex `V` resulting in short boundary macro edges. Let b_1 and b_2 be the centroids of the two selected physical boundary primal facets. The length of the corresponding boundary coarse edge is measured along the physical boundary as
+        length = ||b_1 - b_2||
+    The edge is considered short when boundary_edge_length < boundary_short_edge_factor * min(H_i, H_j). When this happens one of the two boundary paths is removed by coarse cell id. 
+    
+    Returns
+    -------
+                (active_macro_edges, path_cells, boundary_path_data)
 """
 function greedy_pathfinder(
     agg_model::Agglomerate.AgglomerationOutput,
     mSkel::MacroSkeleton;
     short_edge_factor = 0.25,
+    boundary_short_edge_factor = nothing,
     center_cell_method = :closest_to_center,
     center_search_layers = 2,
     atol = 1e-12,
@@ -83,6 +48,10 @@ function greedy_pathfinder(
     parent_model = agg_model.parent_model
     coarse_model = agg_model.coarse_model
     partition    = agg_model.partition
+
+    if boundary_short_edge_factor === nothing
+        boundary_short_edge_factor = short_edge_factor
+    end
 
     cell_centroids = get_centroid(parent_model, 2)
     seed_cells = choose_center_cells(
@@ -204,10 +173,7 @@ function greedy_pathfinder(
                     )
 
                     path_k = local_path_data.cells
-                    push!(
-                        get!(used_seed_cell_facets, source_cell, Set{Int32}()),
-                        local_path_data.source_facet,
-                    )
+                    push!(get!(used_seed_cell_facets, source_cell, Set{Int32}()),local_path_data.source_facet)
                 end
 
                 union!(used_parent_cells, path_k)
@@ -215,14 +181,14 @@ function greedy_pathfinder(
                 push!(
                     boundary_path_data,
                     (
-                        macro_edge = Int32(k),
-                        coarse_cell = Int32(i),
-                        macro_vertex = Int32(V),
+                        macro_edge = k,
+                        coarse_cell = i,
+                        macro_vertex = V,
                         cells = path_k,
-                        source_cell = Int32(source_cell),
-                        target_cell = Int32(target_cell),
-                        boundary_facet = Int32(boundary_facet),
-                    ),
+                        source_cell = source_cell,
+                        target_cell = target_cell,
+                        boundary_facet = boundary_facet,
+                    )
                 )
             catch err
                 println(
@@ -231,13 +197,16 @@ function greedy_pathfinder(
                     ", macro vertex = ", V,
                     ". No greedy boundary path found from source cell ",
                     source_cell,
-                    ". Error: ", err,
+                    ". Error: ", err
                 )
                 flush(stdout)
                 continue
             end
         end
     end
+
+    # Filter boundary paths that create short macro edges
+    boundary_path_data = filter_boundary_paths(boundary_path_data, parent_model, coarse_node_coordinates, patch_diameters; boundary_short_edge_factor, atol = atol)
 
     return (
         active_macro_edges = active_macro_edges,
@@ -734,6 +703,61 @@ function find_boundary_target_cell_and_facet(
     )
 end
 
+
+"""
+    filter_boundary_paths(...)
+
+Detect short coarse edges on the physical boundary and remove one of the two
+seed-to-boundary paths responsible for each such edge.
+"""
+function filter_boundary_paths(boundary_path_data, parent_model, coarse_node_coordinates, patch_diameters; boundary_short_edge_factor, atol = 1e-12)
+
+    facet_centroids = get_centroid(parent_model, 1)
+
+    # macro_vertex_id => indices of boundary paths that reach this macro vertex
+    macro_vertex_to_boundary_paths = Dict{Int32, Vector{Int}}()
+
+    for i in eachindex(boundary_path_data)
+        V = boundary_path_data[i].macro_vertex
+        push!(get!(macro_vertex_to_boundary_paths, V, Int[]), i)
+    end
+    
+    keep_path = trues(length(boundary_path_data))
+
+    for (V, path_indices) in macro_vertex_to_boundary_paths
+        
+        # At a corner, or when one path failed during greedy_pathfinder algorithm, only one path may exist
+        length(path_indices) == 2 || continue
+
+        i, j = path_indices
+        path_i = boundary_path_data[i]
+        path_j = boundary_path_data[j]
+
+        b_i = facet_centroids[path_i.boundary_facet]
+        b_j = facet_centroids[path_j.boundary_facet]
+        x_V = coarse_node_coordinates[V]
+        
+        boundary_edge_length = _distance(b_i, b_j)
+
+        local_H = min(patch_diameters[path_i.coarse_cell], patch_diameters[path_j.coarse_cell])
+
+        # Filter only when V lies on [b_i, b_j]. At a corner, this distance is nonzero and the paths are retained.
+        projection = project(x_V, b_i, b_j)
+
+        projection.distance  <= atol * local_H || continue
+
+        boundary_edge_length < boundary_short_edge_factor * local_H || continue
+
+        if path_i.coarse_cell < path_j.coarse_cell
+            keep_path[j] = false
+        else
+            keep_path[i] = false
+        end
+    end
+
+    return boundary_path_data[keep_path]
+end
+
 """
     build_dual_parent_model(model::PolytopalDiscreteModel)
 
@@ -1033,6 +1057,7 @@ function build_dual_partition(dual_parent_data, path_data)
     return dual_partition
 end
 
+
 path  = projectdir("data", "meshdata", "hLloyd_5.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
@@ -1048,26 +1073,12 @@ Gridap.Visualization.writevtk(agg_model.parent_model,pathfine)
 center_cell_method = :max_facets_near_center
 center_search_layers = 2
 
-seedCells = choose_center_cells(
-    agg_model,
-    get_centroid(agg_model.parent_model, 2);
-    method = center_cell_method,
-    search_layers = center_search_layers,
-)
+seedCells = choose_center_cells(agg_model,get_centroid(agg_model.parent_model, 2);method = center_cell_method,search_layers = center_search_layers)
 center_model = restrict(agg_model.parent_model, seedCells)
 Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_5_center_cells"))
 
-path_data = greedy_pathfinder(
-    agg_model,
-    mSkel;
-    short_edge_factor = 0.35,
-    center_cell_method = center_cell_method,
-    center_search_layers = center_search_layers,
-)
-all_cell_paths = vcat(
-    path_data.path_cells,
-    [boundary_path.cells for boundary_path in path_data.boundary_path_data],
-)
+path_data = greedy_pathfinder(agg_model,mSkel;short_edge_factor = 0.35,center_cell_method = center_cell_method,center_search_layers = center_search_layers)
+all_cell_paths = vcat(path_data.path_cells,[boundary_path.cells for boundary_path in path_data.boundary_path_data])
 all_path_cells = unique(Int.(reduce(vcat, all_cell_paths; init = Int32[])))
 path_model = restrict(agg_model.parent_model,all_path_cells)
 Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
@@ -1086,3 +1097,5 @@ for (i, dual_patch_model) in enumerate(dual_patch_models)
     pathpatch = projectdir("data", "figures", "hLloyd_5_dual_patch_models", "patch_model_$i")
     Gridap.Visualization.writevtk(dual_patch_model, pathpatch)
 end
+
+
