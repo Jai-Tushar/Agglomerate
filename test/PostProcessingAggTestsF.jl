@@ -1,0 +1,1088 @@
+using DrWatson
+using Agglomerate
+using Gridap
+using Gridap.Geometry: get_grid_topology, get_faces, get_vertex_coordinates, restrict, Polygon
+using Gridap.Geometry: Reindex, compute_graph, orient_nodes_positive, PolytopalDiscreteModel
+using Gridap.Geometry: PolytopalGridTopology, PolytopalGrid, FaceLabeling, Point
+using Graphs: SimpleGraph, rem_edge!, connected_components, neighbors
+using Gridap.Arrays: Table, lazy_map, Broadcasting
+
+
+"""
+    greedy_pathfinder(agg_model, mSkel; short_edge_factor = 0.25)
+
+Build centroid-to-centroid paths using a purely greedy pathfinder.
+This function is the outer driver. It loops over the admissible interior macro
+edges of the agglomerated mesh and constructs one path for each accepted macro
+edge.
+
+For an interior macro edge between coarse cells `D_i` and `D_j`, the path joins
+
+    seed_cells[i]  --->  seed_cells[j]
+
+inside the full two-subdomain patch
+
+    partition[i] U partition[j].
+
+Algorithm
+---------
+For each macro edge:
+
+1. Skip the edge if it is not an interior macro edge.
+
+2. Skip the edge if its length is too small compared with the local coarse
+   diameter. This is controlled by `short_edge_factor`.
+
+3. Define the source and target fine cells:
+
+       source_cell = seed_cells[i]
+       target_cell = seed_cells[j]
+
+4. Define the search patch:
+
+       full_patch = partition[i] U partition[j]
+
+5. Call `_greedy_pathfinder`.
+
+   The inner greedy pathfinder uses the following idea:
+
+       from the current cell, sort all admissible neighbors using `neighbor_score`;
+       move immediately to the first admissible neighbor;
+       if no admissible neighbor is available, the path construction fails.
+
+6. If the path construction fails, skip this macro edge and continue with the next one.
+
+7. Once a path is accepted, mark its cells as used.
+
+8. Also mark the source and target facets used by this path, so that later paths
+   may reuse the same seed cell but not through the same facet.
+
+Returns
+-------
+A pair
+
+    (active_macro_edges, path_cells)
+
+where
+
+    active_macro_edges[k]  is the id of an accepted macro edge,
+    path_cells[k]          is the corresponding path written in parent cell ids.
+
+Macro edges for which the greedy pathfinder fails are skipped and therefore do
+not appear in `active_macro_edges` or `path_cells`.
+"""
+function greedy_pathfinder(
+    agg_model::Agglomerate.AgglomerationOutput,
+    mSkel::MacroSkeleton;
+    short_edge_factor = 0.25,
+    center_cell_method = :closest_to_center,
+    center_search_layers = 2,
+    atol = 1e-12,
+)
+    
+    parent_model = agg_model.parent_model
+    coarse_model = agg_model.coarse_model
+    partition    = agg_model.partition
+
+    cell_centroids = get_centroid(parent_model, 2)
+    seed_cells = choose_center_cells(
+        agg_model,
+        cell_centroids;
+        method = center_cell_method,
+        search_layers = center_search_layers,
+    )
+
+    coarse_topo = get_grid_topology(coarse_model)
+    parent_topo = get_grid_topology(parent_model)
+
+    coarse_facet_to_nodes   = get_faces(coarse_topo, 1, 0)
+    coarse_node_coordinates = get_vertex_coordinates(coarse_topo)
+    parent_node_coordinates = get_vertex_coordinates(parent_topo)
+
+    patch_diameters = [ get_patch_diameter(parent_model, partition[i]) for i in eachindex(partition)]
+
+    active_macro_edges    = Int32[]
+    path_cells            = Vector{Vector{Int32}}()
+    boundary_path_data    = NamedTuple[]
+    used_parent_cells     = Set{Int32}()
+    used_seed_cell_facets = Dict{Int32,Set{Int32}}()
+
+    for k in eachindex(mSkel.macro_edges)
+
+        macro_edge = mSkel.macro_edges[k]
+
+        macro_edge.kind == :interior || continue
+
+        i, j = macro_edge.cells
+
+        edge_length = get_measure(macro_edge.faces,coarse_facet_to_nodes,coarse_node_coordinates)
+        local_H     = min(patch_diameters[i], patch_diameters[j])
+        edge_length < short_edge_factor * local_H && continue
+
+        source_cell = seed_cells[i]
+        target_cell = seed_cells[j]
+
+        full_patch = Int.(vcat(partition[i], partition[j]))
+
+        path_data = nothing
+        try
+            path_data = _greedy_pathfinder(parent_model,source_cell,target_cell,full_patch,used_parent_cells,used_seed_cell_facets,cell_centroids)
+        catch err
+            println(
+                "Skipping interior macro edge k = ", k,
+                " with coarse cells = ", (i, j),
+                ". No greedy path found from source cell ", source_cell,
+                " to target cell ", target_cell,
+                ". Error: ", err,
+            )
+            flush(stdout)
+            continue
+        end
+
+        path_k = path_data.cells
+        union!(used_parent_cells, path_k)
+        push!(get!(used_seed_cell_facets, source_cell, Set{Int32}()),path_data.source_facet)
+        push!(get!(used_seed_cell_facets, target_cell, Set{Int32}()),path_data.target_facet)
+        push!(active_macro_edges, Int32(k))
+        push!(path_cells, path_k)
+    end
+
+    # Build one seed-to-boundary path for each distinct boundary macro vertex
+    # belonging to a boundary coarse cell.
+    seen_boundary_targets = Set{Tuple{Int32,Int32}}()
+
+    for k in eachindex(mSkel.macro_edges)
+
+        macro_edge = mSkel.macro_edges[k]
+        macro_edge.kind == :boundary || continue
+
+        i, _ = macro_edge.cells
+        source_cell = seed_cells[i]
+        patch_i = Int.(partition[Int(i)])
+
+        for V in macro_edge.macro_vertices
+
+            key = (Int32(i), Int32(V))
+            key in seen_boundary_targets && continue
+            push!(seen_boundary_targets, key)
+
+            try
+                xV = coarse_node_coordinates[V]
+
+                parent_node = parent_node_from_coordinate(
+                    parent_node_coordinates,
+                    xV;
+                    atol = atol,
+                )
+
+                target_data = find_boundary_target_cell_and_facet(
+                    parent_model,
+                    patch_i,
+                    parent_node,
+                )
+
+                target_cell = target_data.target_cell
+                boundary_facet = target_data.boundary_facet
+
+                # A one-cell path is possible when the seed cell itself touches
+                # the requested boundary macro vertex.
+                if source_cell == target_cell
+                    path_k = Int32[source_cell]
+                    push!(
+                        get!(used_seed_cell_facets, source_cell, Set{Int32}()),
+                        Int32(boundary_facet),
+                    )
+                else
+                    local_path_data = _greedy_pathfinder(
+                        parent_model,
+                        source_cell,
+                        target_cell,
+                        patch_i,
+                        used_parent_cells,
+                        used_seed_cell_facets,
+                        cell_centroids,
+                    )
+
+                    path_k = local_path_data.cells
+                    push!(
+                        get!(used_seed_cell_facets, source_cell, Set{Int32}()),
+                        local_path_data.source_facet,
+                    )
+                end
+
+                union!(used_parent_cells, path_k)
+
+                push!(
+                    boundary_path_data,
+                    (
+                        macro_edge = Int32(k),
+                        coarse_cell = Int32(i),
+                        macro_vertex = Int32(V),
+                        cells = path_k,
+                        source_cell = Int32(source_cell),
+                        target_cell = Int32(target_cell),
+                        boundary_facet = Int32(boundary_facet),
+                    ),
+                )
+            catch err
+                println(
+                    "Skipping boundary path for macro edge k = ", k,
+                    ", coarse cell = ", i,
+                    ", macro vertex = ", V,
+                    ". No greedy boundary path found from source cell ",
+                    source_cell,
+                    ". Error: ", err,
+                )
+                flush(stdout)
+                continue
+            end
+        end
+    end
+
+    return (
+        active_macro_edges = active_macro_edges,
+        path_cells = path_cells,
+        boundary_path_data = boundary_path_data,
+    )
+end
+
+"""
+    _greedy_pathfinder(parent_model, source_cell, target_cell, patch, used_parent_cells, used_seed_cell_facets, cell_centroids)
+
+Find a path from `source_cell` to `target_cell` inside `patch` using a purely
+greedy pathfinder. The source and target cell ids are parent cell ids. The search
+itself is carried out on the restricted local topology associated with `patch`.
+
+Rules
+-----
+1. A parent cell already used by an older path cannot be used again.
+2. Exception: the current source cell and current target cell may be reused.
+3. If the path leaves the current source cell, the source facet used for this move must not have been used before.
+4. If the path enters the current target cell, the target facet used for this move must not have been used before.
+
+Greedy algorithm
+----------------
+At the current cell:
+1. Collect all facet-neighboring local cells.
+2. Sort them using `neighbor_score`.
+3. Pick the first admissible neighbor.
+4. Move immediately to that neighbor.
+5. If the target cell is reached, accept the path.
+6. If no admissible neighbor is available, report failure.
+
+Returns
+-------
+A named tuple
+
+    (
+        cells = parent_path,
+        source_facet = source_facet,
+        target_facet = target_facet
+    )
+
+where `parent_path` is the path written in parent-cell ids.
+"""
+function _greedy_pathfinder(parent_model::DiscreteModel, source_cell, target_cell, patch, used_parent_cells, used_seed_cell_facets, cell_centroids)
+    
+    parent_topo = get_grid_topology(parent_model)
+    local_topo, d_to_dface_to_parent_dface = restrict(parent_topo, patch)
+
+    local_cell_to_parent_cell   = d_to_dface_to_parent_dface[3]
+    local_facet_to_parent_facet = d_to_dface_to_parent_dface[2]
+
+    local_target_cell = findfirst(isequal(target_cell), local_cell_to_parent_cell)
+    local_source_cell = findfirst(isequal(source_cell), local_cell_to_parent_cell)
+
+    graph = SimpleGraph(compute_graph(local_topo,2,1; self_loops = false))
+
+    local_cell_to_facets = get_faces(local_topo, 2, 1)
+    local_facet_to_cells = get_faces(local_topo, 1, 2)
+
+    A = cell_centroids[source_cell]
+    B = cell_centroids[target_cell]
+
+    local_path = greedy_local_path(graph, local_source_cell, local_target_cell, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet, cell_centroids, A, B)
+
+    parent_path = [local_cell_to_parent_cell[local_cell] for local_cell in local_path]
+
+    path_endpoint_facets = _endpoint_facets(local_path, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+
+    return (
+        cells = parent_path,
+        source_facet = path_endpoint_facets.source_facet,
+        target_facet = path_endpoint_facets.target_facet
+    )
+end
+
+"""
+    greedy_local_path(...)
+
+Construct a local cell path from `local_source_cell` to `local_target_cell` using
+a purely greedy path-following strategy.
+
+This function works entirely with local cell ids. The source and target cells are
+also passed in parent cell numbering because the admissibility rules are written
+in terms of parent cells and parent facets.
+
+Algorithm
+---------
+Start with
+
+    path = [local_source_cell]
+
+At the current cell:
+1. Collect all facet-neighboring cells of the current cell.
+2. Sort these neighbors using `neighbor_score`.
+3. Inspect the sorted neighbors in order.
+4. A candidate neighbor is rejected if
+       (i) it is already in the current path, or
+      (ii) `is_transition_allowed` returns false.
+5. The first admissible candidate is appended to the path.
+6. If the target cell is reached, the current path is returned.
+7. If no admissible neighbor is available, the path construction fails.
+"""
+function greedy_local_path(graph, local_source_cell, local_target_cell, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet, cell_centroids, A, B)
+
+    path = Int[local_source_cell]
+
+    on_path = Set{Int}()
+    push!(on_path, local_source_cell)
+
+    while true
+
+        local_current = last(path)
+
+        if local_current == local_target_cell
+            return copy(path)
+        end
+
+        candidate_neighbors = collect(neighbors(graph, local_current))
+        sort!(candidate_neighbors; by = local_next -> neighbor_score(local_current, local_next, local_cell_to_parent_cell, cell_centroids, A, B))
+
+        advanced = false
+
+        for local_next in candidate_neighbors
+
+            local_next in on_path && continue
+
+            is_transition_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet) || continue
+
+            push!(path, local_next)
+            push!(on_path, local_next)
+
+            advanced = true
+            break
+        end
+
+        if !advanced
+            error("No greedy path found from source cell $source_cell to target cell $target_cell")
+        end
+    end
+end
+
+
+"""
+    _endpoint_facets(local_path, local_cell_to_facets,  local_facet_to_cells, local_facet_to_parent_facet)
+
+    Find the parent facets associated with the endpoint of a path
+"""
+function _endpoint_facets(local_path, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+
+    source_facet = shared_parent_facet(local_path[1], local_path[2], local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+
+    target_facet = shared_parent_facet(local_path[end-1], local_path[end], local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+
+    return (
+        source_facet = source_facet,
+        target_facet = target_facet
+    )
+end
+
+
+"""
+    Given two neighboring local cells in the topology, return the corresponding parent facet id shared by them.
+"""
+function shared_parent_facet(local_cell_a, local_cell_b,  local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+
+    for local_facet in view(local_cell_to_facets, local_cell_a)
+
+        cells_around_facet = view(local_facet_to_cells, local_facet)
+
+        for c in cells_around_facet
+
+            if c == local_cell_b
+                return local_facet_to_parent_facet[local_facet]
+            end
+        end
+    end
+
+    error("No shared facet found between local cells $local_cell_a and $local_cell_b")
+
+end
+
+"""
+    is_transition_allowed(...)
+
+    Decide whether the pathfinder is allowed to move from local cell `local_current` to local cell `local_next`
+
+    Rules:
+    1. A previously used parent cell cannot be used again
+    2. Exceptoion: the current source cell and current target cell may be reused.
+    3. If the move leaves the current source cell, then the source facet used for this move must not have been used before.
+    4. If the move enters the current target cell, then the target facet used for this move must not havebeen used before
+"""
+function is_transition_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+
+    parent_current = local_cell_to_parent_cell[local_current]
+    parent_next    = local_cell_to_parent_cell[local_next]
+
+    # Rule 1 and 2:
+    if parent_next in used_parent_cells &&
+       parent_next != source_cell && parent_next != target_cell
+        return false
+    end
+
+    # Rule 3:
+    if parent_current == source_cell
+
+        parent_facet = shared_parent_facet(local_current, local_next, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)  
+
+        # Check if this parent facet has been used before for the source cell.
+        used_facets = get(used_seed_cell_facets, source_cell, Set{Int32}())
+
+        parent_facet in used_facets && return false
+    end
+
+    # Rule 4:
+    if parent_next == target_cell
+
+        parent_facet = shared_parent_facet(local_current, local_next, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)  
+
+        # Check if this parent facet has been used before for the target cell.
+        used_facets = get(used_seed_cell_facets, target_cell, Set{Int32}())
+
+        parent_facet in used_facets && return false
+    end
+
+    return true
+
+
+end
+
+
+"""
+    neighbor_score(...)
+
+    Return a score for the candidate moce local_current -> local_next.
+    THe score is used to order the neighbors in the pathfinder search.
+    he pathfinder prefers neighbors that;
+    1. move forward along the line from source centroid A to target centroid B
+    2. stay close to the segment [A,B]
+    3. Are close to the target centroid B
+"""
+function neighbor_score(local_current, local_next, local_cell_to_parent_cell, cell_centroids, A, B)
+
+    parent_current = local_cell_to_parent_cell[local_current]
+    parent_next    = local_cell_to_parent_cell[local_next]
+
+    P_current = cell_centroids[parent_current]
+    P_next    = cell_centroids[parent_next]
+
+    proj_current = project(P_current, A, B)
+    proj_next    = project(P_next, A, B)
+
+    # if proj_next.t < proj_current.t, then move goes backwards
+    # along the source-target directon
+    backward_penalty = max(0, proj_current.t - proj_next.t)
+
+    # Prefer centroids close to the straight segment [A,B]
+    distance_from_segment = proj_next.distance
+
+    # Prefer centroids close to the target centroid B
+    distance_to_target = _distance(P_next, B)
+
+    # return (distance_from_segment, backward_penalty, distance_to_target)
+    return ( backward_penalty, distance_from_segment, distance_to_target)
+end
+
+"""
+    project(p, a, b)
+
+Project point `p` onto the segment direction from `a` to `b`.
+
+Returns a named tuple:
+
+    t        = raw projection parameter on the infinite line
+    s        = clamped parameter on the finite segment [a,b]
+    distance = distance from p to the finite segment [a,b]
+"""
+function project(p, a, b)
+
+    # b-a vector
+    vx = b[1] - a[1]
+    vy = b[2] - a[2]
+
+    # p-a vector
+    wx = p[1] - a[1]
+    wy = p[2] - a[2]
+
+    vv = vx * vx + vy * vy
+
+    if vv == 0.0
+        return (t = 0.0, s = 0.0, distance = _distance(p, a))
+    end
+
+    # Raw projection parameter on the infinite line.
+    t = (wx * vx + wy * vy) / vv
+
+    # Clamped projection parameter on the finite segment [a,b].
+    s = max(0.0, min(1.0, t))
+
+    dx = wx - s * vx
+    dy = wy - s * vy
+
+    return (t = t, s = s, distance = sqrt(dx * dx + dy * dy))
+end
+
+function get_centroid(model::PolytopalDiscreteModel, D::Int)
+
+    topo = get_grid_topology(model) 
+    dcell_to_vertices = get_faces(topo, D, 0)
+    node_coords = get_vertex_coordinates(topo)
+
+    return map(mean, lazy_map(Broadcasting(Reindex(node_coords)), dcell_to_vertices))
+
+end
+
+
+function _distance(p, q)
+    dx = p[1] - q[1]
+    dy = p[2] - q[2]
+
+    return sqrt(dx * dx + dy * dy)
+end
+
+"""
+    choose_center_cells(
+        agg_model,
+        cell_centroids = get_centroid(agg_model.parent_model, 2);
+        method = :closest_to_center,
+        search_layers = 2,
+    )
+
+For each old agglomerate `D_i`, choose one parent fine cell as its seed.
+
+If `method == :closest_to_center`, choose the fine cell whose centroid is
+closest to the mean of the fine-cell centroids in `D_i`.
+
+If `method == :max_facets_near_center`, first find that center cell, then
+inspect it and all fine cells within `search_layers` layers of facet adjacency,
+restricted to `D_i`. Choose the candidate with the largest number of facets.
+Ties are resolved by distance to the subdomain center and then by cell id.
+"""
+function choose_center_cells(
+    agg_model::Agglomerate.AgglomerationOutput,
+    cell_centroids = get_centroid(agg_model.parent_model, 2);
+    method = :closest_to_center,
+    search_layers = 2,
+)
+
+    method in (:closest_to_center, :max_facets_near_center) ||
+        error("Unknown center-cell method: $method")
+
+    search_layers >= 0 ||
+        error("search_layers must be nonnegative")
+
+    parent_topo = get_grid_topology(agg_model.parent_model)
+    parent_cell_graph =
+        SimpleGraph(compute_graph(parent_topo, 2, 1; self_loops = false))
+    parent_cell_to_facets = get_faces(parent_topo, 2, 1)
+
+    partition  = agg_model.partition
+    seed_cells = Vector{Int32}(undef, length(partition))
+
+    for i in eachindex(partition)
+
+        cells_i = Int32.(partition[i])
+        centroid_i = mean(cell_centroids[cells_i])
+
+        center_cell = cells_i[1]
+        center_dist = _distance(cell_centroids[center_cell], centroid_i)
+
+        for cell in cells_i
+
+            dist = _distance(cell_centroids[cell], centroid_i)
+
+            if dist < center_dist || (dist == center_dist && cell < center_cell)
+                center_cell = cell
+                center_dist = dist
+            end
+        end
+
+        if method == :closest_to_center
+            seed_cells[i] = center_cell
+            continue
+        end
+
+        cells_i_set = Set(cells_i)
+        candidate_cells = Set{Int32}([center_cell])
+        current_layer = Set{Int32}([center_cell])
+
+        for _ in 1:search_layers
+
+            next_layer = Set{Int32}()
+
+            for cell in current_layer
+                for neighbor_cell in neighbors(parent_cell_graph, Int(cell))
+
+                    neighbor_cell = Int32(neighbor_cell)
+
+                    neighbor_cell in cells_i_set || continue
+                    neighbor_cell in candidate_cells && continue
+
+                    push!(candidate_cells, neighbor_cell)
+                    push!(next_layer, neighbor_cell)
+                end
+            end
+
+            current_layer = next_layer
+            isempty(current_layer) && break
+        end
+
+        best_cell = center_cell
+        best_nfacets = length(view(parent_cell_to_facets, best_cell))
+        best_dist = _distance(cell_centroids[best_cell], centroid_i)
+
+        for cell in candidate_cells
+
+            nfacets = length(view(parent_cell_to_facets, cell))
+            dist = _distance(cell_centroids[cell], centroid_i)
+
+            if nfacets > best_nfacets ||
+               (nfacets == best_nfacets && dist < best_dist) ||
+               (nfacets == best_nfacets && dist == best_dist && cell < best_cell)
+
+                best_cell = cell
+                best_nfacets = nfacets
+                best_dist = dist
+            end
+        end
+
+        seed_cells[i] = best_cell
+    end
+
+    return seed_cells
+end
+
+"""
+    parent_node_from_coordinate(parent_node_coordinates, x; atol = 1e-12)
+
+Find the parent node whose coordinate agrees with `x` up to `atol`.
+"""
+function parent_node_from_coordinate(parent_node_coordinates, x; atol = 1e-12)
+
+    distances = lazy_map(y -> _distance(x, y), parent_node_coordinates)
+    min_dist, min_index = findmin(distances)
+
+    min_dist <= atol ||
+        error("No parent node found within tolerance $atol of point $x")
+
+    return min_index
+end
+
+"""
+    find_boundary_target_cell_and_facet(parent_model, patch, parent_vertex)
+
+Find a parent fine cell in `patch` that touches `parent_vertex`, together with a
+physical-boundary fine facet of that cell that also touches `parent_vertex`.
+"""
+function find_boundary_target_cell_and_facet(
+    parent_model::DiscreteModel,
+    patch,
+    parent_vertex,
+)
+
+    topo = get_grid_topology(parent_model)
+
+    node_to_cells = get_faces(topo, 0, 2)
+    node_to_facets = get_faces(topo, 0, 1)
+    cell_to_facets = get_faces(topo, 2, 1)
+    is_boundary_facet = Gridap.Geometry.get_isboundary_face(topo, 1)
+
+    patch_set = Set(patch)
+
+    for cell in view(node_to_cells, parent_vertex)
+
+        cell in patch_set || continue
+
+        for facet in view(node_to_facets, parent_vertex)
+
+            is_boundary_facet[facet] || continue
+
+            if facet in view(cell_to_facets, cell)
+                return (
+                    target_cell = Int32(cell),
+                    boundary_facet = Int32(facet),
+                )
+            end
+        end
+    end
+
+    error(
+        "No boundary target cell and facet found for vertex " *
+        "$parent_vertex in patch $patch",
+    )
+end
+
+"""
+    build_dual_parent_model(model::PolytopalDiscreteModel)
+
+Construct the dual parent mesh associated with a given two-dimensional primal
+polytopal mesh.
+
+The input `model` is the primal fine mesh. The output is a new polytopal model
+whose cells are built around the vertices of the primal mesh.
+
+Geometric idea
+--------------
+Each primal vertex gives rise to one dual cell.
+
+For an interior primal vertex `n`, the corresponding dual cell is formed by
+joining the centroids of all primal cells touching `n`.
+
+For a boundary primal vertex `n`, the corresponding dual cell is formed by
+joining
+
+    1. the centroids of all primal cells touching `n`,
+    2. the centroids of all boundary primal edges touching `n`,
+    3. the original boundary vertex `n` itself.
+
+This extra boundary construction closes the dual cells along the boundary.
+
+New dual nodes
+--------------
+The nodes of the dual mesh are of three types:
+
+    Type 1: centroid of each primal cell,
+    Type 2: centroid of each boundary primal edge,
+    Type 3: each boundary primal vertex.
+
+The function also stores maps from primal entities to the corresponding dual
+nodes.
+"""
+function build_dual_parent_model(model::PolytopalDiscreteModel)
+
+    topo = get_grid_topology(model)
+
+    n2c = get_faces(topo, 0, 2)
+    n2e = get_faces(topo, 0, 1)
+    c2n = get_faces(topo, 2, 0)
+    e2n = get_faces(topo, 1, 0)
+
+    node_coords = get_vertex_coordinates(topo)
+
+    is_bnode = Gridap.Geometry.get_isboundary_face(topo, 0)
+    is_bedge = Gridap.Geometry.get_isboundary_face(topo, 1)
+
+    cell_centroids = get_centroid(model, 2)
+    edge_centroids = get_centroid(model, 1)
+
+    # ------------------------------------------------------------
+    # New nodes of the dual mesh.
+    #
+    # Type 1: all old cell centroids.
+    # Type 2: boundary edge centroids.
+    # Type 3: boundary old vertices.
+    # ------------------------------------------------------------
+
+    point_type = typeof(first(node_coords))
+    new_node_coords = point_type[]
+
+    primal_cell_to_dual_node  = Dict{Int32,Int32}()
+    primal_bedge_to_dual_node = Dict{Int32,Int32}()
+    primal_bnode_to_dual_node = Dict{Int32,Int32}()
+
+    for K in eachindex(c2n)
+
+        cK = cell_centroids[K]
+
+        push!(new_node_coords, Point(cK[1], cK[2]))
+
+        primal_cell_to_dual_node[K] = length(new_node_coords)
+    end
+
+    for e in eachindex(e2n)
+
+        is_bedge[e] || continue
+
+        ce = edge_centroids[e]
+
+        push!(new_node_coords, Point(ce[1], ce[2]))
+
+        primal_bedge_to_dual_node[e] = length(new_node_coords)
+    end
+
+    for n in eachindex(node_coords)
+
+        is_bnode[n] || continue
+
+        xn = node_coords[n]
+
+        push!(new_node_coords, Point(xn[1], xn[2]))
+
+        primal_bnode_to_dual_node[n] =length(new_node_coords)
+    end
+
+    # ------------------------------------------------------------
+    # New cells of the dual mesh.
+    # ------------------------------------------------------------
+
+    new_cells = Vector{Vector{Int32}}()
+
+    primal_node_to_dual_cell = Dict{Int32,Int32}()
+
+    dual_cell_to_primal_node = Int32[]
+
+    for n in eachindex(n2c)
+
+        connectivity = Int32[]
+
+        # Case 1 and 2 both use neighboring cell centroids.
+        for K in view(n2c, n)
+
+            push!(connectivity, primal_cell_to_dual_node[Int32(K)])
+        end
+
+        if is_bnode[n]
+
+            # Boundary node case:
+            # add neighboring boundary edge centroids.
+            for e in view(n2e, n)
+
+                e = Int32(e)
+
+                if haskey(primal_bedge_to_dual_node, e)
+                    push!(connectivity, primal_bedge_to_dual_node[e])
+                end
+            end
+
+            # Add the original boundary node itself.
+            push!(connectivity,primal_bnode_to_dual_node[Int32(n)],
+            )
+        end
+
+        length(connectivity) >= 3 || continue
+
+        # Order polygon vertices counter-clockwise.
+        new_coords = view(new_node_coords, connectivity)
+        perm = orient_nodes_positive(new_coords)
+        elem = connectivity[perm]
+
+        push!(new_cells, elem)
+
+        primal_node_to_dual_cell[Int32(n)] =
+            Int32(length(new_cells))
+
+        push!(dual_cell_to_primal_node, Int32(n))
+    end
+
+    new_c2n = Table(new_cells)
+
+    polytopes = [Polygon(new_node_coords[e]) for e in new_cells]
+
+    new_topo = PolytopalGridTopology(new_node_coords, new_c2n, polytopes)
+    new_grid = PolytopalGrid(new_node_coords,new_c2n,polytopes)
+
+    new_labels = FaceLabeling(new_topo)
+
+    dual_parent_model = PolytopalDiscreteModel(new_grid,new_topo,new_labels)
+
+    return (
+        dual_parent_model,
+        primal_cell_to_dual_node,
+        primal_bedge_to_dual_node,
+        primal_bnode_to_dual_node,
+        primal_node_to_dual_cell,
+        dual_cell_to_primal_node
+    )
+end
+
+"""
+    edge_key(a,b)
+
+Return an orientation agnostic key for the edge with endpoints `a` and `b`.
+Thus edge `(a,b)` and edge `(b,a)` get the same key.
+"""
+edge_key(a,b) = Int32(a) < Int32(b) ? (Int32(a), Int32(b)) : (Int32(b), Int32(a))
+
+
+"""
+    build_dual_partition(dual_parent_data, path_data)
+
+Build the partition of the dual parent mesh using 'path_data' which is obtained from primal agglomerated mesh and primal macro skeleton.
+
+Input
+-----
+`dual_parent_data[1]` The dual parent model.
+`dual_parent_data[2]` Map from primal cell id to dual node id.
+`path_data[2]` Centroid paths written in primal cell ids.
+
+Algorithm
+---------
+1. Each primal cell path
+
+       [K1, K2, K3, ...]
+
+   is converted into a dual-node path
+
+       [n1, n2, n3, ...]
+
+   using `primal_cell_to_dual_node`.
+
+2. Consecutive dual nodes define skeleton edges:
+
+       (n1,n2), (n2,n3), ...
+
+3. Build the full adjacency graph of dual cells.
+
+4. Remove adjacency across skeleton edges, i.e., ff two dual cells share an edge that belongs to the skeleton, then we do not allow those two dual cells to be in the same partition component.
+
+5. The connected components of the remaining graph are `dual_partition`.
+"""
+function build_dual_partition(dual_parent_data, path_data)
+
+    dual_parent_model = dual_parent_data[1]
+    primal_cell_to_dual_node = dual_parent_data[2]
+    primal_bedge_to_dual_node = dual_parent_data[3]
+
+    path_cells = path_data.path_cells
+    boundary_path_data = path_data.boundary_path_data
+
+    # Identify skeleton edges in the dual parent mesh.
+    dual_skeleton_edges = Set{Tuple{Int32,Int32}}()
+
+    # Interior centroid-to-centroid paths.
+    for path in path_cells
+        for i in 1:(length(path) - 1)
+
+            K1 = path[i]
+            K2 = path[i + 1]
+
+            n1 = primal_cell_to_dual_node[K1]
+            n2 = primal_cell_to_dual_node[K2]
+
+            push!(dual_skeleton_edges, edge_key(n1, n2))
+        end
+    end
+
+    # Boundary paths: first add all centroid-to-centroid edges in the cell
+    # path, then add the final edge from the target-cell centroid to the
+    # centroid of its physical-boundary fine facet.
+    for boundary_path in boundary_path_data
+
+        path = boundary_path.cells
+
+        for i in 1:(length(path) - 1)
+
+            K1 = path[i]
+            K2 = path[i + 1]
+
+            n1 = primal_cell_to_dual_node[K1]
+            n2 = primal_cell_to_dual_node[K2]
+
+            push!(dual_skeleton_edges, edge_key(n1, n2))
+        end
+
+        target_node =
+            primal_cell_to_dual_node[boundary_path.target_cell]
+
+        boundary_node =
+            primal_bedge_to_dual_node[boundary_path.boundary_facet]
+
+        push!(dual_skeleton_edges, edge_key(target_node, boundary_node))
+    end
+
+    # Step 2: build the full dual-cell adjacency graph.
+
+    dual_topo = get_grid_topology(dual_parent_model)
+
+    dual_cell_graph = SimpleGraph(compute_graph(dual_topo,2,1;self_loops = false,))
+
+    dual_edge_to_nodes = get_faces(dual_topo, 1, 0)
+    dual_edge_to_cells = get_faces(dual_topo, 1, 2)
+
+
+    # Remove adjacency across skeleton edges , i.e., ff two dual cells share an edge that belongs to the skeleton, then we do not allow those two dual cells to be in the same partition component.
+    for e in eachindex(dual_edge_to_nodes)
+
+        nodes_e = dual_edge_to_nodes[e]
+
+        key = edge_key(nodes_e[1], nodes_e[2])
+        key in dual_skeleton_edges || continue
+
+        cells_e = dual_edge_to_cells[e]
+
+        length(cells_e) == 2 || continue
+
+        rem_edge!(dual_cell_graph,Int(cells_e[1]),Int(cells_e[2]))
+    end
+
+    # connected components give the dual partition.
+    dual_partition = [ Int.(component) for component in connected_components(dual_cell_graph)]
+
+    return dual_partition
+end
+
+path  = projectdir("data", "meshdata", "hLloyd_5.mat")
+model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
+
+H = 0.5
+agg_model = agglomerate(model, H)
+mSkel = build_macro_skeleton(agg_model.coarse_model; boundary_clip = true, boundary_clip_factor = 1.0)
+
+pathfig = projectdir("data", "figures", "hLloyd_5_agg")
+Gridap.Visualization.writevtk(agg_model.coarse_model,pathfig)
+pathfine = projectdir("data", "figures", "hLloyd_5_fine")
+Gridap.Visualization.writevtk(agg_model.parent_model,pathfine)
+
+center_cell_method = :max_facets_near_center
+center_search_layers = 2
+
+seedCells = choose_center_cells(
+    agg_model,
+    get_centroid(agg_model.parent_model, 2);
+    method = center_cell_method,
+    search_layers = center_search_layers,
+)
+center_model = restrict(agg_model.parent_model, seedCells)
+Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_5_center_cells"))
+
+path_data = greedy_pathfinder(
+    agg_model,
+    mSkel;
+    short_edge_factor = 0.35,
+    center_cell_method = center_cell_method,
+    center_search_layers = center_search_layers,
+)
+all_cell_paths = vcat(
+    path_data.path_cells,
+    [boundary_path.cells for boundary_path in path_data.boundary_path_data],
+)
+all_path_cells = unique(Int.(reduce(vcat, all_cell_paths; init = Int32[])))
+path_model = restrict(agg_model.parent_model,all_path_cells)
+Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
+
+dual_parent_data = build_dual_parent_model(agg_model.parent_model)
+pathfig = projectdir("data", "figures", "hLloyd_5_dual_parent_model")
+Gridap.Visualization.writevtk(dual_parent_data[1],pathfig)
+
+dual_partition = build_dual_partition(dual_parent_data, path_data)
+dual_patch_models = [restrict(dual_parent_data[1], cluster) for cluster in dual_partition]
+dual_coarse_model = Agglomerate.build_coarse_model(dual_parent_data[1], dual_partition)
+pathfig = projectdir("data", "figures", "hLloyd_5_dual_agg")
+Gridap.Visualization.writevtk(dual_coarse_model,pathfig)
+mkpath(projectdir("data", "figures", "hLloyd_5_dual_patch_models"))
+for (i, dual_patch_model) in enumerate(dual_patch_models)
+    pathpatch = projectdir("data", "figures", "hLloyd_5_dual_patch_models", "patch_model_$i")
+    Gridap.Visualization.writevtk(dual_patch_model, pathpatch)
+end

@@ -71,14 +71,25 @@ where
 Macro edges for which the greedy pathfinder fails are skipped and therefore do
 not appear in `active_macro_edges` or `path_cells`.
 """
-function greedy_pathfinder(agg_model::Agglomerate.AgglomerationOutput,mSkel::MacroSkeleton;short_edge_factor = 0.25,)
+function greedy_pathfinder(
+    agg_model::Agglomerate.AgglomerationOutput,
+    mSkel::MacroSkeleton;
+    short_edge_factor = 0.25,
+    center_cell_method = :closest_to_center,
+    center_search_layers = 2,
+)
     
     parent_model = agg_model.parent_model
     coarse_model = agg_model.coarse_model
     partition    = agg_model.partition
 
     cell_centroids = get_centroid(parent_model, 2)
-    seed_cells     = choose_center_cells(agg_model, cell_centroids)
+    seed_cells = choose_center_cells(
+        agg_model,
+        cell_centroids;
+        method = center_cell_method,
+        search_layers = center_search_layers,
+    )
 
     coarse_topo = get_grid_topology(coarse_model)
 
@@ -452,40 +463,115 @@ function _distance(p, q)
 end
 
 """
-    choose_center_cells(agg_model::Agglomerate.AgglomerationModel, cell_centroids)
+    choose_center_cells(
+        agg_model,
+        cell_centroids = get_centroid(agg_model.parent_model, 2);
+        method = :closest_to_center,
+        search_layers = 2,
+    )
 
-    For each old agglomerate D_i, choose one parent cell (fine) near the the center of D_i.
-    Return seed_cells[i] = parent cells chosed as the seed for D_i.
+For each old agglomerate `D_i`, choose one parent fine cell as its seed.
+
+If `method == :closest_to_center`, choose the fine cell whose centroid is
+closest to the mean of the fine-cell centroids in `D_i`.
+
+If `method == :max_facets_near_center`, first find that center cell, then
+inspect it and all fine cells within `search_layers` layers of facet adjacency,
+restricted to `D_i`. Choose the candidate with the largest number of facets.
+Ties are resolved by distance to the subdomain center and then by cell id.
 """
-function choose_center_cells(agg_model::Agglomerate.AgglomerationOutput, cell_centroids = get_centroid(agg_model.parent_model, 2))
-    
+function choose_center_cells(
+    agg_model::Agglomerate.AgglomerationOutput,
+    cell_centroids = get_centroid(agg_model.parent_model, 2);
+    method = :closest_to_center,
+    search_layers = 2,
+)
+
+    method in (:closest_to_center, :max_facets_near_center) ||
+        error("Unknown center-cell method: $method")
+
+    search_layers >= 0 ||
+        error("search_layers must be nonnegative")
+
+    parent_topo = get_grid_topology(agg_model.parent_model)
+    parent_cell_graph =
+        SimpleGraph(compute_graph(parent_topo, 2, 1; self_loops = false))
+    parent_cell_to_facets = get_faces(parent_topo, 2, 1)
+
     partition  = agg_model.partition
     seed_cells = Vector{Int32}(undef, length(partition))
 
     for i in eachindex(partition)
 
-        cells_i = partition[i]
+        cells_i = Int32.(partition[i])
         centroid_i = mean(cell_centroids[cells_i])
 
-        best_cell = cells_i[1]
-        best_dist = Inf
+        center_cell = cells_i[1]
+        center_dist = _distance(cell_centroids[center_cell], centroid_i)
 
         for cell in cells_i
 
             dist = _distance(cell_centroids[cell], centroid_i)
 
-            if dist < best_dist
+            if dist < center_dist || (dist == center_dist && cell < center_cell)
+                center_cell = cell
+                center_dist = dist
+            end
+        end
+
+        if method == :closest_to_center
+            seed_cells[i] = center_cell
+            continue
+        end
+
+        cells_i_set = Set(cells_i)
+        candidate_cells = Set{Int32}([center_cell])
+        current_layer = Set{Int32}([center_cell])
+
+        for _ in 1:search_layers
+
+            next_layer = Set{Int32}()
+
+            for cell in current_layer
+                for neighbor_cell in neighbors(parent_cell_graph, Int(cell))
+
+                    neighbor_cell = Int32(neighbor_cell)
+
+                    neighbor_cell in cells_i_set || continue
+                    neighbor_cell in candidate_cells && continue
+
+                    push!(candidate_cells, neighbor_cell)
+                    push!(next_layer, neighbor_cell)
+                end
+            end
+
+            current_layer = next_layer
+            isempty(current_layer) && break
+        end
+
+        best_cell = center_cell
+        best_nfacets = length(view(parent_cell_to_facets, best_cell))
+        best_dist = _distance(cell_centroids[best_cell], centroid_i)
+
+        for cell in candidate_cells
+
+            nfacets = length(view(parent_cell_to_facets, cell))
+            dist = _distance(cell_centroids[cell], centroid_i)
+
+            if nfacets > best_nfacets ||
+               (nfacets == best_nfacets && dist < best_dist) ||
+               (nfacets == best_nfacets && dist == best_dist && cell < best_cell)
+
                 best_cell = cell
+                best_nfacets = nfacets
                 best_dist = dist
             end
         end
 
         seed_cells[i] = best_cell
-
     end
 
     return seed_cells
-
 end
 
 """
@@ -757,38 +843,52 @@ function build_dual_partition(dual_parent_data, path_data)
     return dual_partition
 end
 
-path  = projectdir("data", "meshdata", "hLloyd_6.mat")
+path  = projectdir("data", "meshdata", "hLloyd_5.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
 H = 0.5
 agg_model = agglomerate(model, H)
 mSkel = build_macro_skeleton(agg_model.coarse_model; boundary_clip = true, boundary_clip_factor = 1.0)
 
-pathfig = projectdir("data", "figures", "hLloyd_6_agg")
+pathfig = projectdir("data", "figures", "hLloyd_5_agg")
 Gridap.Visualization.writevtk(agg_model.coarse_model,pathfig)
-pathfine = projectdir("data", "figures", "hLloyd_6_fine")
+pathfine = projectdir("data", "figures", "hLloyd_5_fine")
 Gridap.Visualization.writevtk(agg_model.parent_model,pathfine)
 
-seedCells = choose_center_cells(agg_model, get_centroid(agg_model.parent_model, 2))
-center_model = restrict(agg_model.parent_model, seedCells)
-Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_6_center_cells"))
+center_cell_method = :max_facets_near_center
+center_search_layers = 1
 
-path_data = greedy_pathfinder(agg_model, mSkel; short_edge_factor = 0.25)
+seedCells = choose_center_cells(
+    agg_model,
+    get_centroid(agg_model.parent_model, 2);
+    method = center_cell_method,
+    search_layers = center_search_layers,
+)
+center_model = restrict(agg_model.parent_model, seedCells)
+Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_5_center_cells"))
+
+path_data = greedy_pathfinder(
+    agg_model,
+    mSkel;
+    short_edge_factor = 0.35,
+    center_cell_method = center_cell_method,
+    center_search_layers = center_search_layers,
+)
 all_path_cells = unique(Int.(reduce(vcat, path_data[2]; init = Int32[])))
 path_model = restrict(agg_model.parent_model,all_path_cells)
-Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_6_all_path_cells"))
+Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
 
 dual_parent_data = build_dual_parent_model(agg_model.parent_model)
-pathfig = projectdir("data", "figures", "hLloyd_6_dual_parent_model")
+pathfig = projectdir("data", "figures", "hLloyd_5_dual_parent_model")
 Gridap.Visualization.writevtk(dual_parent_data[1],pathfig)
 
 dual_partition = build_dual_partition(dual_parent_data, path_data)
 dual_patch_models = [restrict(dual_parent_data[1], cluster) for cluster in dual_partition]
 dual_coarse_model = Agglomerate.build_coarse_model(dual_parent_data[1], dual_partition)
-pathfig = projectdir("data", "figures", "hLloyd_6_dual_agg")
+pathfig = projectdir("data", "figures", "hLloyd_5_dual_agg")
 Gridap.Visualization.writevtk(dual_coarse_model,pathfig)
-mkpath(projectdir("data", "figures", "hLloyd_6_dual_patch_models"))
+mkpath(projectdir("data", "figures", "hLloyd_5_dual_patch_models"))
 for (i, dual_patch_model) in enumerate(dual_patch_models)
-    pathpatch = projectdir("data", "figures", "hLloyd_6_dual_patch_models", "patch_model_$i")
+    pathpatch = projectdir("data", "figures", "hLloyd_5_dual_patch_models", "patch_model_$i")
     Gridap.Visualization.writevtk(dual_patch_model, pathpatch)
 end
