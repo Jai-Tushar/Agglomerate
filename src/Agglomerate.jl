@@ -4,12 +4,12 @@ using MAT
 using WriteVTK
 using Gridap
 using Gridap.Geometry: PolytopalGridTopology, PolytopalGrid, FaceLabeling, restrict
-using Gridap.Geometry: PolytopalDiscreteModel, num_cells
+using Gridap.Geometry: PolytopalDiscreteModel, num_cells, orient_nodes_positive
 using Gridap.ReferenceFEs: Polygon, num_dims
 using Gridap.Fields: Table, Point
-using Gridap.Arrays: lazy_map, Reindex, view
+using Gridap.Arrays: lazy_map, Reindex, view, Table, Broadcasting
 using SparseArrays: findnz, triu
-using Graphs: SimpleGraph, connected_components
+using Graphs: SimpleGraph, connected_components, rem_edge!, neighbors
 using LinearAlgebra: norm
 using ParallelKMeans
 
@@ -24,6 +24,7 @@ include("agglomeration.jl")
 include("macroSkeleton.jl")
 include("visualize.jl")
 include("writemesh.jl")
+include("dualAgg.jl")
 
 export Mesh
 export read_mesh, write_vtk, write_mesh, write_mesh_files, write_parent_model
@@ -33,5 +34,6 @@ export agglomerate, get_patch_diameter
 export MacroEdge, MacroSkeleton
 export build_macro_skeleton
 export get_measure, get_centroid
+export dualize, build_dual_parent_model
 
 end # module

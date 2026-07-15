@@ -1,11 +1,27 @@
-using DrWatson
-using Agglomerate
-using Gridap
-using Gridap.Geometry: get_grid_topology, get_faces, get_vertex_coordinates, restrict, Polygon
-using Gridap.Geometry: Reindex, compute_graph, orient_nodes_positive, PolytopalDiscreteModel
-using Gridap.Geometry: PolytopalGridTopology, PolytopalGrid, FaceLabeling, Point
-using Graphs: SimpleGraph, rem_edge!, connected_components, neighbors
-using Gridap.Arrays: Table, lazy_map, Broadcasting
+function dualize(model::PolytopalDiscreteModel)
+    return build_dual_parent_model(model)
+end
+
+function dualize(agg_model::Agglomerate.AgglomerationOutput, mSkel::MacroSkeleton; short_edge_factor = 0.35, boundary_short_edge_factor = 0.65, center_cell_method = :max_facets_near_center, center_search_layers = 2)
+    
+    dual_parent_data = build_dual_parent_model(agg_model.parent_model)
+    
+    dual_path_data = greedy_pathfinder(
+        agg_model,
+        mSkel;
+        short_edge_factor = short_edge_factor,
+        boundary_short_edge_factor = boundary_short_edge_factor,
+        center_cell_method = center_cell_method,
+        center_search_layers = center_search_layers,
+    )
+
+    dual_partition = build_dual_partition(dual_parent_data, dual_path_data)
+    dual_patch_models = [restrict(dual_parent_data[1], cluster) for cluster in dual_partition]
+    dual_coarse_model = build_coarse_model(dual_parent_data[1], dual_partition)
+
+    return AgglomerationOutput(dual_parent_data[1], dual_partition, dual_patch_models, dual_coarse_model)
+end
+
 
 """
     greed_pathfinder(agg_model, mSkel; short_edge_factor = 0.25, boundary_short_edge_factor = nothing, center_cell_method = :closest_to_center, center_search_layers = 2, atol = 1e-12)
@@ -39,7 +55,7 @@ function greedy_pathfinder(
     agg_model::Agglomerate.AgglomerationOutput,
     mSkel::MacroSkeleton;
     short_edge_factor = 0.25,
-    boundary_short_edge_factor = nothing,
+    boundary_short_edge_factor = 0.5,
     center_cell_method = :closest_to_center,
     center_search_layers = 2,
     atol = 1e-12,
@@ -48,10 +64,6 @@ function greedy_pathfinder(
     parent_model = agg_model.parent_model
     coarse_model = agg_model.coarse_model
     partition    = agg_model.partition
-
-    if boundary_short_edge_factor === nothing
-        boundary_short_edge_factor = short_edge_factor
-    end
 
     cell_centroids = get_centroid(parent_model, 2)
     seed_cells = choose_center_cells(
@@ -219,7 +231,7 @@ end
     _greedy_pathfinder(parent_model, source_cell, target_cell, patch, used_parent_cells, used_seed_cell_facets, cell_centroids)
 
 Find a path from `source_cell` to `target_cell` inside `patch` using a purely
-greedy pathfinder. The source and target cell ids are parent cell ids. The search
+greedy algo. The source and target cell ids are parent cell ids. The search
 itself is carried out on the restricted local topology associated with `patch`.
 
 Rules
@@ -741,10 +753,10 @@ function filter_boundary_paths(boundary_path_data, parent_model, coarse_node_coo
 
         local_H = min(patch_diameters[path_i.coarse_cell], patch_diameters[path_j.coarse_cell])
 
-        # Filter only when V lies on [b_i, b_j]. At a corner, this distance is nonzero and the paths are retained.
-        projection = project(x_V, b_i, b_j)
+        # # Filter only when V lies on [b_i, b_j]. At a corner, this distance is nonzero and the paths are retained.
+        # projection = project(x_V, b_i, b_j)
 
-        projection.distance  <= atol * local_H || continue
+        # projection.distance  <= atol * local_H || continue
 
         boundary_edge_length < boundary_short_edge_factor * local_H || continue
 
@@ -870,10 +882,10 @@ function build_dual_parent_model(model::PolytopalDiscreteModel)
     for n in eachindex(n2c)
 
         connectivity = Int32[]
+        boundary_facet_nodes = Int32[]
 
         # Case 1 and 2 both use neighboring cell centroids.
         for K in view(n2c, n)
-
             push!(connectivity, primal_cell_to_dual_node[Int32(K)])
         end
 
@@ -886,7 +898,9 @@ function build_dual_parent_model(model::PolytopalDiscreteModel)
                 e = Int32(e)
 
                 if haskey(primal_bedge_to_dual_node, e)
-                    push!(connectivity, primal_bedge_to_dual_node[e])
+                    b = primal_bedge_to_dual_node[e]
+                    push!(connectivity, b)
+                    push!(boundary_facet_nodes, b)
                 end
             end
 
@@ -902,10 +916,36 @@ function build_dual_parent_model(model::PolytopalDiscreteModel)
         perm = orient_nodes_positive(new_coords)
         elem = connectivity[perm]
 
+        if is_bnode[n] && !is_convex_polygon(view(new_node_coords, elem))
+
+            x_n = primal_bnode_to_dual_node[Int32(n)]
+
+            # Remove x_n and reorder the remaining nodes.
+            reduced_connectivity = filter(!=(x_n), connectivity)
+
+            elem = reduced_connectivity[orient_nodes_positive(view(new_node_coords, reduced_connectivity))]
+
+            b1, b2 = boundary_facet_nodes
+
+            i1 = findfirst(==(b1), elem)
+            i2 = findfirst(==(b2), elem)
+
+            N = length(elem)
+
+            if mod1(i1 + 1, N) == i2
+                # b1 -> b2 becomes b1 -> x_n -> b2
+                insert!(elem, i2, x_n)
+            elseif mod1(i2 + 1, N) == i1
+                # b2 -> b1 becomes b2 -> x_n -> b1
+                insert!(elem, i1, x_n)
+            else
+                error("Boundary-facet centroids are not consecutive for primal vertex $n.")
+            end
+        end
+
         push!(new_cells, elem)
 
-        primal_node_to_dual_cell[Int32(n)] =
-            Int32(length(new_cells))
+        primal_node_to_dual_cell[Int32(n)] = Int32(length(new_cells))
 
         push!(dual_cell_to_primal_node, Int32(n))
     end
@@ -929,6 +969,41 @@ function build_dual_parent_model(model::PolytopalDiscreteModel)
         primal_node_to_dual_cell,
         dual_cell_to_primal_node
     )
+end
+
+"""
+    is_convex_polygon(coords; atol = 1e-12)
+
+    Assume `coords` are ordered cyclically. Return `true` when all nonzero turns have the same orientation
+"""
+function is_convex_polygon(coords; atol = 1e-12)
+
+    N = length(coords)
+    orientation = 0
+
+    for i in 1:N
+
+        a = coords[i]
+        b = coords[mod1(i + 1, N)]
+        c = coords[mod1(i + 2, N)]
+
+        abx = b[1] - a[1]
+        aby = b[2] - a[2]
+        bcx = c[1] - b[1]
+        bcy = c[2] - b[2]
+
+        cross_product = abx * bcy - aby * bcx
+
+        if abs(cross_product) > atol
+            if cross_product > 0
+                orientation += 1
+            else
+                orientation -= 1
+            end
+        end
+    end
+
+    return orientation == 0
 end
 
 """
@@ -1056,46 +1131,3 @@ function build_dual_partition(dual_parent_data, path_data)
 
     return dual_partition
 end
-
-
-path  = projectdir("data", "meshdata", "hLloyd_5.mat")
-model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
-
-H = 0.5
-agg_model = agglomerate(model, H)
-mSkel = build_macro_skeleton(agg_model.coarse_model; boundary_clip = true, boundary_clip_factor = 1.0)
-
-pathfig = projectdir("data", "figures", "hLloyd_5_agg")
-Gridap.Visualization.writevtk(agg_model.coarse_model,pathfig)
-pathfine = projectdir("data", "figures", "hLloyd_5_fine")
-Gridap.Visualization.writevtk(agg_model.parent_model,pathfine)
-
-center_cell_method = :max_facets_near_center
-center_search_layers = 2
-
-seedCells = choose_center_cells(agg_model,get_centroid(agg_model.parent_model, 2);method = center_cell_method,search_layers = center_search_layers)
-center_model = restrict(agg_model.parent_model, seedCells)
-Gridap.Visualization.writevtk(center_model, projectdir("data", "figures", "hLloyd_5_center_cells"))
-
-path_data = greedy_pathfinder(agg_model,mSkel;short_edge_factor = 0.35,center_cell_method = center_cell_method,center_search_layers = center_search_layers)
-all_cell_paths = vcat(path_data.path_cells,[boundary_path.cells for boundary_path in path_data.boundary_path_data])
-all_path_cells = unique(Int.(reduce(vcat, all_cell_paths; init = Int32[])))
-path_model = restrict(agg_model.parent_model,all_path_cells)
-Gridap.Visualization.writevtk(path_model, projectdir("data", "figures", "hLloyd_5_all_path_cells"))
-
-dual_parent_data = build_dual_parent_model(agg_model.parent_model)
-pathfig = projectdir("data", "figures", "hLloyd_5_dual_parent_model")
-Gridap.Visualization.writevtk(dual_parent_data[1],pathfig)
-
-dual_partition = build_dual_partition(dual_parent_data, path_data)
-dual_patch_models = [restrict(dual_parent_data[1], cluster) for cluster in dual_partition]
-dual_coarse_model = Agglomerate.build_coarse_model(dual_parent_data[1], dual_partition)
-pathfig = projectdir("data", "figures", "hLloyd_5_dual_agg")
-Gridap.Visualization.writevtk(dual_coarse_model,pathfig)
-mkpath(projectdir("data", "figures", "hLloyd_5_dual_patch_models"))
-for (i, dual_patch_model) in enumerate(dual_patch_models)
-    pathpatch = projectdir("data", "figures", "hLloyd_5_dual_patch_models", "patch_model_$i")
-    Gridap.Visualization.writevtk(dual_patch_model, pathpatch)
-end
-
-
