@@ -11,9 +11,6 @@ function generate_dual_aggmesh_sequence(
     Hvals;
     parallel_recursion = true,
     min_parallel_cells = 300,
-    boundary_clip = true,
-    primal_boundary_clip_factor = 1.0,
-    dual_boundary_clip_factor = 1.25,
     compress = true,
     write_parent = true,
 )
@@ -50,9 +47,6 @@ function generate_dual_aggmesh_sequence(
             parallel_recursion = parallel_recursion,
             n_julia_threads = n_julia_threads,
             min_parallel_cells = min_parallel_cells,
-            boundary_clip = boundary_clip,
-            primal_boundary_clip_factor = primal_boundary_clip_factor,
-            dual_boundary_clip_factor = dual_boundary_clip_factor,
             compress = compress,
             write_parent = write_parent && level == 1,
         )
@@ -71,9 +65,6 @@ function generate_one_dual_H_level(
     parallel_recursion::Bool,
     n_julia_threads::Int,
     min_parallel_cells::Int,
-    boundary_clip::Bool,
-    primal_boundary_clip_factor::Real,
-    dual_boundary_clip_factor::Real,
     compress::Bool,
     write_parent::Bool,
 )
@@ -96,9 +87,7 @@ function generate_one_dual_H_level(
     println("  # coarse polytopes   = $(num_cells(agglom.coarse_model))")
 
     t_primal_skel = @elapsed mskel = build_macro_skeleton(
-        agglom.coarse_model;
-        boundary_clip = boundary_clip,
-        boundary_clip_factor = primal_boundary_clip_factor,
+        agglom.coarse_model
     )
 
     println("Primal MacroSkeleton completed.")
@@ -113,9 +102,7 @@ function generate_one_dual_H_level(
     println("  # dual patch models  = $(length(dual_agglom.patch_models))")
 
     t_dual_skel = @elapsed dual_mskel = build_macro_skeleton(
-        dual_agglom.coarse_model;
-        boundary_clip = boundary_clip,
-        boundary_clip_factor = dual_boundary_clip_factor,
+        dual_agglom.coarse_model
     )
 
     println("Dual MacroSkeleton completed.")
@@ -193,12 +180,12 @@ end
 
 
 function main()
-    meshfile = projectdir("data", "meshdata", "Lshape_hLloyd_7.mat")
+    meshfile = projectdir("data", "meshdata", "hLloyd_5.mat")
 
-    outdir = projectdir("data", "agglomerated", "Lshape_hLloyd_7_dual")
-    figdir = projectdir("data", "figures", "Lshape_hLloyd_7_dual_sequence")
+    outdir = projectdir("data", "agglomerated", "hLloyd_5_dual")
+    figdir = projectdir("data", "figures", "hLloyd_5_dual_sequence")
 
-    Hvals = [0.5, 0.25, 0.125]
+    Hvals = [0.75, 0.5, 0.25, 0.125]
 
     generate_dual_aggmesh_sequence(
         meshfile,
@@ -207,9 +194,6 @@ function main()
         Hvals;
         parallel_recursion = true,
         min_parallel_cells = 350,
-        boundary_clip = true,
-        primal_boundary_clip_factor = 1.0,
-        dual_boundary_clip_factor = 1.25,
         compress = true,
         write_parent = true,
     )

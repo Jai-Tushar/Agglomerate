@@ -77,7 +77,7 @@ patch_models = agglomerated_model.patch_models
 pathfig = projectdir("data", "figures", "hLloyd_5_agg")
 writevtk(coarse_model,pathfig)
 
-mSkeleton = build_macro_skeleton(coarse_model; boundary_clip = true, boundary_clip_factor = 1.0)
+mSkeleton = build_macro_skeleton(coarse_model; boundary_clip = true)
 
 path_macro_edges = projectdir("data", "figures", "hLloyd_5_macro_edges")
 write_vtk(mSkeleton, coarse_model, path_macro_edges)

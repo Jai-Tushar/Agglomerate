@@ -10,8 +10,10 @@ using Gridap.Fields: Table, Point
 using Gridap.Arrays: lazy_map, Reindex, view, Table, Broadcasting
 using SparseArrays: findnz, triu
 using Graphs: SimpleGraph, connected_components, rem_edge!, neighbors
+using Graphs: SimpleDiGraph, SimpleEdge, add_edge!, a_star, src, dst
 using LinearAlgebra: norm
 using ParallelKMeans
+using SparseArrays: sparse
 
 import Gridap.Geometry: compute_graph, get_grid_topology, get_polytopes, get_faces
 import Gridap.Geometry: get_vertex_coordinates, get_face_labeling, get_face_entity, get_tag_entities
@@ -34,6 +36,5 @@ export agglomerate, get_patch_diameter
 export MacroEdge, MacroSkeleton
 export build_macro_skeleton
 export get_measure, get_centroid
-export dualize, build_dual_parent_model
 
 end # module

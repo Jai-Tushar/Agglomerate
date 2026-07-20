@@ -2,11 +2,11 @@ function dualize(model::PolytopalDiscreteModel)
     return build_dual_parent_model(model)
 end
 
-function dualize(agg_model::Agglomerate.AgglomerationOutput, mSkel::MacroSkeleton; short_edge_factor = 0.35, boundary_short_edge_factor = 0.65, center_cell_method = :max_facets_near_center, center_search_layers = 2)
+function dualize(agg_model::Agglomerate.AgglomerationOutput, mSkel::MacroSkeleton; short_edge_factor = 0.4, boundary_short_edge_factor = 0.75, center_cell_method = :max_facets_near_center, center_search_layers = 2)
     
     dual_parent_data = build_dual_parent_model(agg_model.parent_model)
     
-    dual_path_data = greedy_pathfinder(
+    dual_path_data = astar_pathfinder(
         agg_model,
         mSkel;
         short_edge_factor = short_edge_factor,
@@ -24,34 +24,63 @@ end
 
 
 """
-    greed_pathfinder(agg_model, mSkel; short_edge_factor = 0.25, boundary_short_edge_factor = nothing, center_cell_method = :closest_to_center, center_search_layers = 2, atol = 1e-12)
+    astar_pathfinder(
+        agg_model,
+        mSkel;
+        short_edge_factor = 0.25,
+        boundary_short_edge_factor = 0.5,
+        center_cell_method = :closest_to_center,
+        center_search_layers = 2,
+        atol = 1e-12,
+    )
 
-    Construct the interior and boundary paths that define the coarse skeleton of the dual agglomerated mesh.
+Construct the interior and boundary paths that define the coarse skeleton of
+the dual agglomerated mesh.
 
-    The construction has 3 stages
+The construction has three stages.
 
-    Stage 1. For every "admissible" interior macro edge separating primal coarse cells D_i and D_j, construct a path
-                                 seed_cells[i] ----> seed_cells[j]
-             inside the subdomain patch partition[i] U partition [j].           
-             
-             An interior macro edge is admissible when it satisfies `short_edge_factor * min(H_i, H_j) < length(macro_edge)`, where H_i and H_j are the diameters of the coarse cells D_i and D_j.
-             
-             Then the path is constructed by `_greedy_pathfinder`.  The greedy pathfinder uses the following idea:
-             from the current cell, sort all admissible neighbors using `neighbor_score`, move immediately to the first admissible neighbor; if no admissible neighbor is available, the path construction fails.
-             If the path construction fails, skip this macro edge and continue with the next one. Once a path is accepted, mark its cells as used. Also mark the source and target facets used by this path, so that later paths
-             may reuse the same seed cell but not through the same facet.
-    
-    Stage 2. For every boundary coarse_cell and every distinct macro_vertex belonging to that cell, construct a path from the coarse_sell to a fine_cell touching that macro_vertex using `_greedy_pathfinder`. The path is completed by the dual edge joining the centroid of the target fine cell to the centroid of the selected physical boundary fine facet.
+Stage 1: interior paths
+-----------------------
+For each admissible interior macro edge separating coarse cells `D_i` and
+`D_j`, find an A* path
 
-    Stage 3. Two neighboring boundary coarse cells may construct two paths towarxds the same macro vertex `V` resulting in short boundary macro edges. Let b_1 and b_2 be the centroids of the two selected physical boundary primal facets. The length of the corresponding boundary coarse edge is measured along the physical boundary as
-        length = ||b_1 - b_2||
-    The edge is considered short when boundary_edge_length < boundary_short_edge_factor * min(H_i, H_j). When this happens one of the two boundary paths is removed by coarse cell id. 
-    
-    Returns
-    -------
-                (active_macro_edges, path_cells, boundary_path_data)
+    seed_cells[i] ----> seed_cells[j]
+
+inside `partition[i] U partition[j]`.
+
+The macro edge is admissible when
+
+    length(macro_edge) >= short_edge_factor * min(H_i, H_j),
+
+where `H_i` and `H_j` are the diameters of the two coarse patches.
+
+Previously used parent cells cannot be reused as intermediate path cells.
+The source and target seed cells may be reused, but a previously used source
+or target facet cannot be reused.
+
+Stage 2: boundary paths
+-----------------------
+For every distinct boundary macro vertex belonging to a boundary coarse cell,
+find an A* path from that coarse cell's seed to a fine cell touching the macro
+vertex. The path is completed later by the dual edge from the target-cell
+centroid to the selected physical-boundary-facet centroid.
+
+Stage 3: boundary postprocessing
+--------------------------------
+When two neighboring boundary coarse cells create a short boundary coarse
+edge near the same macro vertex, remove one of the two boundary paths.
+
+Returns
+-------
+A named tuple
+
+    (
+        active_macro_edges,
+        path_cells,
+        boundary_path_data,
+    )
 """
-function greedy_pathfinder(
+function astar_pathfinder(
     agg_model::Agglomerate.AgglomerationOutput,
     mSkel::MacroSkeleton;
     short_edge_factor = 0.25,
@@ -60,12 +89,13 @@ function greedy_pathfinder(
     center_search_layers = 2,
     atol = 1e-12,
 )
-    
+
     parent_model = agg_model.parent_model
     coarse_model = agg_model.coarse_model
-    partition    = agg_model.partition
+    partition = agg_model.partition
 
     cell_centroids = get_centroid(parent_model, 2)
+
     seed_cells = choose_center_cells(
         agg_model,
         cell_centroids;
@@ -76,60 +106,112 @@ function greedy_pathfinder(
     coarse_topo = get_grid_topology(coarse_model)
     parent_topo = get_grid_topology(parent_model)
 
-    coarse_facet_to_nodes   = get_faces(coarse_topo, 1, 0)
+    coarse_facet_to_nodes = get_faces(coarse_topo, 1, 0)
     coarse_node_coordinates = get_vertex_coordinates(coarse_topo)
     parent_node_coordinates = get_vertex_coordinates(parent_topo)
 
-    patch_diameters = [ get_patch_diameter(parent_model, partition[i]) for i in eachindex(partition)]
+    patch_diameters = [
+        get_patch_diameter(parent_model, partition[i])
+        for i in eachindex(partition)
+    ]
 
-    active_macro_edges    = Int32[]
-    path_cells            = Vector{Vector{Int32}}()
-    boundary_path_data    = NamedTuple[]
-    used_parent_cells     = Set{Int32}()
+    active_macro_edges = Int32[]
+    path_cells = Vector{Vector{Int32}}()
+    boundary_path_data = NamedTuple[]
+
+    used_parent_cells = Set{Int32}()
     used_seed_cell_facets = Dict{Int32,Set{Int32}}()
+
+    # ------------------------------------------------------------------
+    # Stage 1: connect seed cells across admissible interior macro edges.
+    # ------------------------------------------------------------------
 
     for k in eachindex(mSkel.macro_edges)
 
         macro_edge = mSkel.macro_edges[k]
-
         macro_edge.kind == :interior || continue
 
         i, j = macro_edge.cells
 
-        edge_length = get_measure(macro_edge.faces,coarse_facet_to_nodes,coarse_node_coordinates)
-        local_H     = min(patch_diameters[i], patch_diameters[j])
+        edge_length = get_measure(
+            macro_edge.faces,
+            coarse_facet_to_nodes,
+            coarse_node_coordinates,
+        )
+
+        local_H = min(
+            patch_diameters[i],
+            patch_diameters[j],
+        )
+
         edge_length < short_edge_factor * local_H && continue
 
         source_cell = seed_cells[i]
         target_cell = seed_cells[j]
 
-        full_patch = Int.(vcat(partition[i], partition[j]))
+        full_patch = Int.(vcat(
+            partition[i],
+            partition[j],
+        ))
 
         path_data = nothing
+
         try
-            path_data = _greedy_pathfinder(parent_model,source_cell,target_cell,full_patch,used_parent_cells,used_seed_cell_facets,cell_centroids)
+            path_data = _astar_pathfinder(
+                parent_model,
+                source_cell,
+                target_cell,
+                full_patch,
+                used_parent_cells,
+                used_seed_cell_facets,
+                cell_centroids,
+            )
         catch err
             println(
                 "Skipping interior macro edge k = ", k,
                 " with coarse cells = ", (i, j),
-                ". No greedy path found from source cell ", source_cell,
-                " to target cell ", target_cell,
-                ". Error: ", err,
+                ". No admissible A* path found from source cell ",
+                source_cell,
+                " to target cell ",
+                target_cell,
+                ". Error: ",
+                err,
             )
             flush(stdout)
             continue
         end
 
         path_k = path_data.cells
+
         union!(used_parent_cells, path_k)
-        push!(get!(used_seed_cell_facets, source_cell, Set{Int32}()),path_data.source_facet)
-        push!(get!(used_seed_cell_facets, target_cell, Set{Int32}()),path_data.target_facet)
+
+        push!(
+            get!(
+                used_seed_cell_facets,
+                source_cell,
+                Set{Int32}(),
+            ),
+            path_data.source_facet,
+        )
+
+        push!(
+            get!(
+                used_seed_cell_facets,
+                target_cell,
+                Set{Int32}(),
+            ),
+            path_data.target_facet,
+        )
+
         push!(active_macro_edges, Int32(k))
         push!(path_cells, path_k)
     end
 
-    # Build one seed-to-boundary path for each distinct boundary macro vertex
-    # belonging to a boundary coarse cell.
+    # ------------------------------------------------------------------
+    # Stage 2: connect boundary coarse-cell seeds to boundary macro
+    # vertices.
+    # ------------------------------------------------------------------
+
     seen_boundary_targets = Set{Tuple{Int32,Int32}}()
 
     for k in eachindex(mSkel.macro_edges)
@@ -165,16 +247,24 @@ function greedy_pathfinder(
                 target_cell = target_data.target_cell
                 boundary_facet = target_data.boundary_facet
 
-                # A one-cell path is possible when the seed cell itself touches
-                # the requested boundary macro vertex.
+                # No graph search is needed when the seed cell already
+                # touches the requested boundary macro vertex.
                 if source_cell == target_cell
+
                     path_k = Int32[source_cell]
+
                     push!(
-                        get!(used_seed_cell_facets, source_cell, Set{Int32}()),
+                        get!(
+                            used_seed_cell_facets,
+                            source_cell,
+                            Set{Int32}(),
+                        ),
                         Int32(boundary_facet),
                     )
+
                 else
-                    local_path_data = _greedy_pathfinder(
+
+                    local_path_data = _astar_pathfinder(
                         parent_model,
                         source_cell,
                         target_cell,
@@ -185,7 +275,15 @@ function greedy_pathfinder(
                     )
 
                     path_k = local_path_data.cells
-                    push!(get!(used_seed_cell_facets, source_cell, Set{Int32}()),local_path_data.source_facet)
+
+                    push!(
+                        get!(
+                            used_seed_cell_facets,
+                            source_cell,
+                            Set{Int32}(),
+                        ),
+                        local_path_data.source_facet,
+                    )
                 end
 
                 union!(used_parent_cells, path_k)
@@ -200,16 +298,18 @@ function greedy_pathfinder(
                         source_cell = source_cell,
                         target_cell = target_cell,
                         boundary_facet = boundary_facet,
-                    )
+                    ),
                 )
+
             catch err
                 println(
                     "Skipping boundary path for macro edge k = ", k,
                     ", coarse cell = ", i,
                     ", macro vertex = ", V,
-                    ". No greedy boundary path found from source cell ",
+                    ". No admissible A* boundary path found from source cell ",
                     source_cell,
-                    ". Error: ", err
+                    ". Error: ",
+                    err,
                 )
                 flush(stdout)
                 continue
@@ -217,8 +317,19 @@ function greedy_pathfinder(
         end
     end
 
-    # Filter boundary paths that create short macro edges
-    boundary_path_data = filter_boundary_paths(boundary_path_data, parent_model, coarse_node_coordinates, patch_diameters; boundary_short_edge_factor, atol = atol)
+    # ------------------------------------------------------------------
+    # Stage 3: remove boundary paths that create short boundary macro
+    # edges.
+    # ------------------------------------------------------------------
+
+    boundary_path_data = filter_boundary_paths(
+        boundary_path_data,
+        parent_model,
+        coarse_node_coordinates,
+        patch_diameters;
+        boundary_short_edge_factor,
+        atol = atol,
+    )
 
     return (
         active_macro_edges = active_macro_edges,
@@ -227,29 +338,40 @@ function greedy_pathfinder(
     )
 end
 
+
 """
-    _greedy_pathfinder(parent_model, source_cell, target_cell, patch, used_parent_cells, used_seed_cell_facets, cell_centroids)
+    _astar_pathfinder(
+        parent_model,
+        source_cell,
+        target_cell,
+        patch,
+        used_parent_cells,
+        used_seed_cell_facets,
+        cell_centroids,
+    )
 
-Find a path from `source_cell` to `target_cell` inside `patch` using a purely
-greedy algo. The source and target cell ids are parent cell ids. The search
-itself is carried out on the restricted local topology associated with `patch`.
+Find an admissible path from `source_cell` to `target_cell` inside `patch`
+using `Graphs.a_star`.
 
-Rules
------
-1. A parent cell already used by an older path cannot be used again.
-2. Exception: the current source cell and current target cell may be reused.
-3. If the path leaves the current source cell, the source facet used for this move must not have been used before.
-4. If the path enters the current target cell, the target facet used for this move must not have been used before.
+The search is performed on the cell-adjacency graph of the restricted patch.
+The source and target are given in parent-cell numbering, while
+`Graphs.a_star` works in the local numbering of the restricted topology.
 
-Greedy algorithm
-----------------
-At the current cell:
-1. Collect all facet-neighboring local cells.
-2. Sort them using `neighbor_score`.
-3. Pick the first admissible neighbor.
-4. Move immediately to that neighbor.
-5. If the target cell is reached, accept the path.
-6. If no admissible neighbor is available, report failure.
+The path must obey the following admissibility rules
+
+1. A previously used parent cell cannot be reused as an intermediate cell.
+2. The current source and target cells may be reused.
+3. A previously used source facet cannot be used again.
+4. A previously used target facet cannot be used again.
+
+The A* cost is based on centroid distances:
+
+    g(K) = accumulated centroid-to-centroid path length,
+    h(K) = Euclidean distance from centroid(K) to centroid(target).
+
+Because `h` is bounded by the remaining path length through the triangle
+inequality, it is an admissible and consistent heuristic. Therefore A* finds
+a path whenever an admissible path exists in the restricted graph.
 
 Returns
 -------
@@ -258,107 +380,227 @@ A named tuple
     (
         cells = parent_path,
         source_facet = source_facet,
-        target_facet = target_facet
+        target_facet = target_facet,
+    )
+"""
+function _astar_pathfinder(
+    parent_model::DiscreteModel,
+    source_cell,
+    target_cell,
+    patch,
+    used_parent_cells,
+    used_seed_cell_facets,
+    cell_centroids,
+)
+
+    parent_topo = get_grid_topology(parent_model)
+
+    local_topo, d_to_dface_to_parent_dface =
+        restrict(parent_topo, patch)
+
+    local_cell_to_parent_cell =
+        d_to_dface_to_parent_dface[3]
+
+    local_facet_to_parent_facet =
+        d_to_dface_to_parent_dface[2]
+
+    local_source_cell =
+        findfirst(isequal(source_cell), local_cell_to_parent_cell)
+
+    local_target_cell =
+        findfirst(isequal(target_cell), local_cell_to_parent_cell)
+
+    local_source_cell === nothing &&
+        error("Source cell $source_cell does not belong to the restricted patch.")
+
+    local_target_cell === nothing &&
+        error("Target cell $target_cell does not belong to the restricted patch.")
+
+    graph = SimpleGraph(
+        compute_graph(
+            local_topo,
+            2,
+            1;
+            self_loops = false,
+        ),
     )
 
-where `parent_path` is the path written in parent-cell ids.
-"""
-function _greedy_pathfinder(parent_model::DiscreteModel, source_cell, target_cell, patch, used_parent_cells, used_seed_cell_facets, cell_centroids)
-    
-    parent_topo = get_grid_topology(parent_model)
-    local_topo, d_to_dface_to_parent_dface = restrict(parent_topo, patch)
+    local_cell_to_facets =
+        get_faces(local_topo, 2, 1)
 
-    local_cell_to_parent_cell   = d_to_dface_to_parent_dface[3]
-    local_facet_to_parent_facet = d_to_dface_to_parent_dface[2]
+    local_facet_to_cells =
+        get_faces(local_topo, 1, 2)
 
-    local_target_cell = findfirst(isequal(target_cell), local_cell_to_parent_cell)
-    local_source_cell = findfirst(isequal(source_cell), local_cell_to_parent_cell)
-
-    graph = SimpleGraph(compute_graph(local_topo,2,1; self_loops = false))
-
-    local_cell_to_facets = get_faces(local_topo, 2, 1)
-    local_facet_to_cells = get_faces(local_topo, 1, 2)
-
-    A = cell_centroids[source_cell]
     B = cell_centroids[target_cell]
 
-    local_path = greedy_local_path(graph, local_source_cell, local_target_cell, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet, cell_centroids, A, B)
+    local_path = astar_local_path(
+        graph,
+        local_source_cell,
+        local_target_cell,
+        source_cell,
+        target_cell,
+        used_parent_cells,
+        used_seed_cell_facets,
+        local_cell_to_parent_cell,
+        local_cell_to_facets,
+        local_facet_to_cells,
+        local_facet_to_parent_facet,
+        cell_centroids,
+        B,
+    )
 
-    parent_path = [local_cell_to_parent_cell[local_cell] for local_cell in local_path]
+    parent_path = Int32[
+        local_cell_to_parent_cell[local_cell]
+        for local_cell in local_path
+    ]
 
-    path_endpoint_facets = _endpoint_facets(local_path, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet)
+    path_endpoint_facets = _endpoint_facets(
+        local_path,
+        local_cell_to_facets,
+        local_facet_to_cells,
+        local_facet_to_parent_facet,
+    )
 
     return (
         cells = parent_path,
         source_facet = path_endpoint_facets.source_facet,
-        target_facet = path_endpoint_facets.target_facet
+        target_facet = path_endpoint_facets.target_facet,
     )
 end
 
+
 """
-    greedy_local_path(...)
+    astar_local_path(...)
 
-Construct a local cell path from `local_source_cell` to `local_target_cell` using
-a purely greedy path-following strategy.
+Construct the admissible directed cell graph and call `Graphs.a_star`.
 
-This function works entirely with local cell ids. The source and target cells are
-also passed in parent cell numbering because the admissibility rules are written
-in terms of parent cells and parent facets.
+The original restricted cell graph contains every facet-neighboring pair of
+fine cells in the patch. We retain a directed transition `K -> L` only when
+`is_transition_allowed(K, L, ...)` accepts it. This preserves the existing
+rules for
 
-Algorithm
----------
-Start with
+1. previously used intermediate cells,
+2. reusable source and target cells,
+3. used source facets, and
+4. used target facets.
 
-    path = [local_source_cell]
+Each retained graph edge is weighted by the Euclidean distance between the
+two parent-cell centroids. The A* heuristic at a local cell `K` is the
+straight-line distance from its centroid to the target centroid.
 
-At the current cell:
-1. Collect all facet-neighboring cells of the current cell.
-2. Sort these neighbors using `neighbor_score`.
-3. Inspect the sorted neighbors in order.
-4. A candidate neighbor is rejected if
-       (i) it is already in the current path, or
-      (ii) `is_transition_allowed` returns false.
-5. The first admissible candidate is appended to the path.
-6. If the target cell is reached, the current path is returned.
-7. If no admissible neighbor is available, the path construction fails.
+`Graphs.a_star` returns an ordered vector of graph edges. These edges are
+converted into the corresponding ordered vector of local cell ids.
 """
-function greedy_local_path(graph, local_source_cell, local_target_cell, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet, cell_centroids, A, B)
+function astar_local_path(
+    graph,
+    local_source_cell,
+    local_target_cell,
+    source_cell,
+    target_cell,
+    used_parent_cells,
+    used_seed_cell_facets,
+    local_cell_to_parent_cell,
+    local_cell_to_facets,
+    local_facet_to_cells,
+    local_facet_to_parent_facet,
+    cell_centroids,
+    B,
+)
 
-    path = Int[local_source_cell]
+    num_local_cells = length(local_cell_to_parent_cell)
 
-    on_path = Set{Int}()
-    push!(on_path, local_source_cell)
+    admissible_graph = SimpleDiGraph(num_local_cells)
 
-    while true
+    weight_rows = Int[]
+    weight_cols = Int[]
+    weight_values = Float64[]
 
-        local_current = last(path)
+    # Build the directed graph of admissible transitions.
+    #
+    # A directed graph is used because the endpoint-facet restrictions are
+    # directional: leaving the source and entering the target are distinct
+    # operations.
+    for local_current in eachindex(local_cell_to_parent_cell)
 
-        if local_current == local_target_cell
-            return copy(path)
-        end
+        parent_current = local_cell_to_parent_cell[local_current]
 
-        candidate_neighbors = collect(neighbors(graph, local_current))
-        sort!(candidate_neighbors; by = local_next -> neighbor_score(local_current, local_next, local_cell_to_parent_cell, cell_centroids, A, B))
+        P_current = cell_centroids[parent_current]
 
-        advanced = false
+        for local_next in neighbors(graph, local_current)
 
-        for local_next in candidate_neighbors
+            is_transition_allowed(
+                local_current,
+                local_next,
+                source_cell,
+                target_cell,
+                used_parent_cells,
+                used_seed_cell_facets,
+                local_cell_to_parent_cell,
+                local_cell_to_facets,
+                local_facet_to_cells,
+                local_facet_to_parent_facet,
+            ) || continue
 
-            local_next in on_path && continue
+            parent_next = local_cell_to_parent_cell[local_next]
 
-            is_transition_allowed(local_current, local_next, source_cell, target_cell, used_parent_cells, used_seed_cell_facets, local_cell_to_parent_cell, local_cell_to_facets, local_facet_to_cells, local_facet_to_parent_facet) || continue
+            P_next = cell_centroids[parent_next]
 
-            push!(path, local_next)
-            push!(on_path, local_next)
+            add_edge!(
+                admissible_graph,
+                local_current,
+                local_next,
+            )
 
-            advanced = true
-            break
-        end
-
-        if !advanced
-            error("No greedy path found from source cell $source_cell to target cell $target_cell")
+            push!(weight_rows, local_current)
+            push!(weight_cols, local_next)
+            push!(
+                weight_values,
+                _distance(P_current, P_next),
+            )
         end
     end
+
+    distance_matrix = sparse(
+        weight_rows,
+        weight_cols,
+        weight_values,
+        num_local_cells,
+        num_local_cells,
+    )
+
+    heuristic = local_cell -> begin
+        parent_cell =
+            local_cell_to_parent_cell[local_cell]
+
+        _distance(
+            cell_centroids[parent_cell],
+            B,
+        )
+    end
+
+    edge_path = a_star(
+        admissible_graph,
+        local_source_cell,
+        local_target_cell,
+        distance_matrix,
+        heuristic,
+        SimpleEdge,
+    )
+
+    isempty(edge_path) &&
+        error(
+            "No admissible path exists from source cell " *
+            "$source_cell to target cell $target_cell " *
+            "inside the restricted patch.",
+        )
+
+    local_path = Int[src(first(edge_path))]
+
+    for edge in edge_path
+        push!(local_path, dst(edge))
+    end
+
+    return local_path
 end
 
 
@@ -450,41 +692,6 @@ function is_transition_allowed(local_current, local_next, source_cell, target_ce
 
 end
 
-
-"""
-    neighbor_score(...)
-
-    Return a score for the candidate moce local_current -> local_next.
-    THe score is used to order the neighbors in the pathfinder search.
-    he pathfinder prefers neighbors that;
-    1. move forward along the line from source centroid A to target centroid B
-    2. stay close to the segment [A,B]
-    3. Are close to the target centroid B
-"""
-function neighbor_score(local_current, local_next, local_cell_to_parent_cell, cell_centroids, A, B)
-
-    parent_current = local_cell_to_parent_cell[local_current]
-    parent_next    = local_cell_to_parent_cell[local_next]
-
-    P_current = cell_centroids[parent_current]
-    P_next    = cell_centroids[parent_next]
-
-    proj_current = project(P_current, A, B)
-    proj_next    = project(P_next, A, B)
-
-    # if proj_next.t < proj_current.t, then move goes backwards
-    # along the source-target directon
-    backward_penalty = max(0, proj_current.t - proj_next.t)
-
-    # Prefer centroids close to the straight segment [A,B]
-    distance_from_segment = proj_next.distance
-
-    # Prefer centroids close to the target centroid B
-    distance_to_target = _distance(P_next, B)
-
-    # return (distance_from_segment, backward_penalty, distance_to_target)
-    return ( backward_penalty, distance_from_segment, distance_to_target)
-end
 
 """
     project(p, a, b)
@@ -994,16 +1201,18 @@ function is_convex_polygon(coords; atol = 1e-12)
 
         cross_product = abx * bcy - aby * bcx
 
-        if abs(cross_product) > atol
-            if cross_product > 0
-                orientation += 1
-            else
-                orientation -= 1
-            end
+        abs(cross_product) <= atol && continue
+
+        current_orientation = sign(cross_product)
+
+        if orientation == 0
+            orientation = current_orientation
+        elseif current_orientation != orientation
+            return false
         end
     end
 
-    return orientation == 0
+    return true
 end
 
 """

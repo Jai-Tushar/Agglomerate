@@ -16,7 +16,7 @@ struct MacroSkeleton
     cell_to_orientations::Vector{Vector{Int8}}  # same shape as cell_to_macro_edges; entries in {-1, 1}
 end
 
-function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_clip = true, boundary_clip_factor = 0.75)
+function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_clip = true)
     # topology and labels
     topo = get_grid_topology(coarse_model)
     labels = get_face_labeling(coarse_model)
@@ -50,8 +50,7 @@ function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_cli
         coarse_model,
         topo,
         facet_to_vertices;
-        boundary_clip = boundary_clip,
-        boundary_clip_factor = boundary_clip_factor,
+        boundary_clip = boundary_clip
     )
 
     # create MacroEdge objects and face_to_macro_edge mapping
@@ -212,8 +211,7 @@ function split_boundary_components(
     coarse_model,
     topo,
     facet_to_vertices;
-    boundary_clip::Bool = true,
-    boundary_clip_factor::Real = 1.0,
+    boundary_clip::Bool = true
 )
     vertex_coordinates = get_vertex_coordinates(topo)
     polys = get_polytopes(coarse_model)
@@ -228,15 +226,15 @@ function split_boundary_components(
         processed_components[key] = Vector{Int}[]
 
         for ordered_facets in comps
+            
             if kind == :boundary && boundary_clip
+
                 H = cell_diameters[I]
+
                 pieces = _split_boundary_component(
-                    ordered_facets,
-                    H,
-                    facet_to_vertices,
-                    vertex_coordinates;
-                    boundary_clip_factor = boundary_clip_factor,
+                    ordered_facets, H, facet_to_vertices, vertex_coordinates
                 )
+
                 append!(processed_components[key], pieces)
             else
                 push!(processed_components[key], ordered_facets)
@@ -247,49 +245,45 @@ function split_boundary_components(
     return processed_components
 end
 
+"""
+Split a boundary component once, near its arclength midpoint, whenever its
+total length is greater than the 1.25 times the diameter H of the adjacent coarse cell.
+
+The cut is made between two existing facets, so the selected cut location is
+the facet junction closest to half of the total boundary length.
+"""
 function _split_boundary_component(
     ordered_facets,
     H::Real,
     facet_to_vertices,
-    vertex_coordinates;
-    boundary_clip_factor::Real = 1.0,
+    vertex_coordinates
 )
     isempty(ordered_facets) && return Vector{Int}[]
 
-    Lmax = boundary_clip_factor * H
-    Lmax <= 0 && return [ordered_facets]
-
     L = get_measure(ordered_facets, facet_to_vertices, vertex_coordinates)
-    L <= Lmax && return [ordered_facets]
+    L <= 1.25*H && return [ordered_facets]
 
-    cuts = Int[1]
-    current_length = 0.0
+    midpoint = L / 2
 
-    for (k, f) in enumerate(ordered_facets)
+    cumulative_length = 0.0
+    best_cut = 1
+    best_distance = Inf
+
+    # THe cut must lie between facets k and k+1
+    for k in 1:(length(ordered_facets)-1)
+        f = ordered_facets[k]
         v1, v2 = facet_to_vertices[f]
-        edge_length = norm(vertex_coordinates[v2] - vertex_coordinates[v1])
+        facet_length = norm(vertex_coordinates[v2] - vertex_coordinates[v1])
 
-        # If adding this face exceeds the maximum allowed length, cut here
-        # and start a new piece.
-        if current_length > 0 && current_length + edge_length > Lmax
-            push!(cuts, k)
-            current_length = 0.0
+        cumulative_length += facet_length
+        distance_to_midpoint = abs(cumulative_length - midpoint)
+
+        if distance_to_midpoint < best_distance
+            best_distance = distance_to_midpoint
+            best_cut = k
         end
-
-        current_length += edge_length
     end
-
-    push!(cuts, length(ordered_facets) + 1)
-
-    pieces = Vector{Int}[]
-
-    for r in 1:(length(cuts)-1)
-        i = cuts[r]
-        j = cuts[r+1] - 1
-        push!(pieces, ordered_facets[i:j])
-    end
-
-    return pieces
+    return [ordered_facets[1:best_cut],ordered_facets[(best_cut+1):end]]
 end
 
 """

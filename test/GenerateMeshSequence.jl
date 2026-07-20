@@ -11,8 +11,6 @@ function generate_aggmesh_sequence(
     Hvals;
     parallel_recursion = true,
     min_parallel_cells = 300,
-    boundary_clip = true,
-    boundary_clip_factor = 1.0,
     compress = true,
     write_parent = true,
 )
@@ -71,8 +69,6 @@ function generate_aggmesh_sequence(
             parallel_recursion = parallel_recursion,
             n_julia_threads = n_julia_threads,
             min_parallel_cells = min_parallel_cells,
-            boundary_clip = boundary_clip,
-            boundary_clip_factor = boundary_clip_factor,
             compress = compress,
         )
     end
@@ -90,8 +86,6 @@ function generate_one_H_level(
     parallel_recursion::Bool,
     n_julia_threads::Int,
     min_parallel_cells::Int,
-    boundary_clip::Bool,
-    boundary_clip_factor::Real,
     compress::Bool,
 )
     Htag = replace(string(H), "." => "p")
@@ -117,9 +111,7 @@ function generate_one_H_level(
     println("  # patch models       = $(length(patch_models))")
 
     t_skel = @elapsed mskel = build_macro_skeleton(
-        coarse_model;
-        boundary_clip = boundary_clip,
-        boundary_clip_factor = boundary_clip_factor,
+        coarse_model
     )
 
     println("MacroSkeleton completed.")
@@ -196,8 +188,6 @@ function main()
         Hvals;
         parallel_recursion = true,
         min_parallel_cells = 350,
-        boundary_clip = true,
-        boundary_clip_factor = 1.0,
         compress = true,
         write_parent = true,
     )
