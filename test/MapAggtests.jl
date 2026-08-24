@@ -18,15 +18,15 @@ using Gridap.Geometry: get_polytopes, get_diameter
 #   select       = row -> get(row, :NAME, "") == "United States of America" && row.ring == 1,
 #   target_crs   = "EPSG:3857",
 #   simplify_alg = MinEdgeLength(tol = 5_000.0), 
-#   mesh_size    = 2.0,
+#   mesh_size    = 1.0,
 # )
 
-path  = projectdir("data", "meshdata", "usa_vor.mat")
+path  = projectdir("data", "meshdata", "usa_tri.mat")
 model = read_mesh(path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
 
 diam_Ω = get_patch_diameter(model)
 
-H = diam_Ω / 10
+H = diam_Ω / 5.0
 agglomerated_model = agglomerate(model, H)
 
 coarse_model = agglomerated_model.coarse_model
