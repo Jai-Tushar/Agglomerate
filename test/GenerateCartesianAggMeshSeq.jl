@@ -45,7 +45,7 @@ function generate_aggmesh_sequence(
 
     println("Domain: [0,1] x [0,1]")
     println("Cartesian partition: ($nx, $ny)")
-    println("Expected number of triangles: $n_fine_cells")
+    println("Expected number of cartesian cells: $n_fine_cells")
     println("Mesh name: $meshname")
     println("Output MAT directory: $outdir")
     println("Output figure directory: $figdir")
@@ -61,11 +61,11 @@ function generate_aggmesh_sequence(
 
     println("Cartesian parent mesh generated.")
     @printf("  generation time       = %.6f s\n", t_parent_model)
-    println("  # fine triangles      = $(num_cells(model))")
+    println("  # fine cartesian cells      = $(num_cells(model))")
     println("  # fine vertices       = $(length(model.grid.node_coordinates))")
     @printf("  Cartesian spacing hx  = %.6e\n", 1 / nx)
     @printf("  Cartesian spacing hy  = %.6e\n", 1 / ny)
-    @printf("  fine triangle diameter = %.6e\n", hypot(1 / nx, 1 / ny))
+    @printf("  fine quadrilateral diameter = %.6e\n", hypot(1 / nx, 1 / ny))
     println()
 
     if write_parent
@@ -157,7 +157,7 @@ function generate_one_H_level(
 
     println("Agglomeration completed.")
     @printf("  time                 = %.6f s\n", t_agglom)
-    println("  # fine triangles     = $(num_cells(model))")
+    println("  # fine cartesian cells     = $(num_cells(model))")
     println("  # coarse polytopes   = $(num_cells(coarse_model))")
     println("  # patch models       = $(length(patch_models))")
 
