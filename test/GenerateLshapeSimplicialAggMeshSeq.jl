@@ -547,13 +547,13 @@ function main()
         "LShape_Tri_200k_agglomerated",
     )
 
-    #  Hvals = [
-    #     0.75,
-    #     0.5,
-    #     0.25,
-    #     0.125,
-    # ]
-    Hvals = [1.0]
+     Hvals = [
+        1.0,
+        0.75,
+        0.5,
+        0.25,
+        0.125,
+    ]
 
     generate_aggmesh_sequence(
         nx,

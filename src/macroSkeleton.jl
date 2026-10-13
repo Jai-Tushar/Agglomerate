@@ -16,7 +16,7 @@ struct MacroSkeleton
     cell_to_orientations::Vector{Vector{Int8}}  # same shape as cell_to_macro_edges; entries in {-1, 1}
 end
 
-function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_clip = true)
+function build_macro_skeleton(coarse_model::PolytopalDiscreteModel; boundary_clip = false)
     # topology and labels
     topo = get_grid_topology(coarse_model)
     labels = get_face_labeling(coarse_model)

@@ -41,7 +41,7 @@ function generate_aggmesh_sequence(
 
     n_julia_threads = Threads.nthreads()
     n_fine_cells = 2 * nx * ny
-    meshname = "Sq_Tri_$(n_fine_cells ÷ 1000)k"
+    meshname = "Sq_Cart_$(n_fine_cells ÷ 1000)k"
 
     println("Domain: [0,1] x [0,1]")
     println("Cartesian partition: ($nx, $ny)")
@@ -263,9 +263,7 @@ function main()
         0.5,
         0.25,
         0.125,
-        0.0625,
-        0.03125,
-        0.015625,
+        0.0625
     ]
 
     generate_aggmesh_sequence(
