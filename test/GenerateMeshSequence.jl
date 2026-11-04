@@ -9,6 +9,7 @@ function generate_aggmesh_sequence(
     outdir,
     figdir,
     Hvals;
+    alg = alg,
     parallel_recursion = true,
     min_parallel_cells = 300,
     compress = true,
@@ -66,6 +67,7 @@ function generate_aggmesh_sequence(
             H,
             outdir,
             figdir;
+            alg = alg,
             parallel_recursion = parallel_recursion,
             n_julia_threads = n_julia_threads,
             min_parallel_cells = min_parallel_cells,
@@ -83,6 +85,7 @@ function generate_one_H_level(
     H::Real,
     outdir::AbstractString,
     figdir::AbstractString;
+    alg,
     parallel_recursion::Bool,
     n_julia_threads::Int,
     min_parallel_cells::Int,
@@ -97,6 +100,7 @@ function generate_one_H_level(
     t_agglom = @elapsed agglom = agglomerate(
         model,
         H;
+        alg = alg,
         parallel_recursion = parallel_recursion,
         n_threads = n_julia_threads,
         min_parallel_cells = min_parallel_cells,
@@ -191,6 +195,7 @@ function main()
         outdir,
         figdir,
         Hvals;
+        alg = :metis,
         parallel_recursion = true,
         min_parallel_cells = 350,
         compress = true,

@@ -4,7 +4,7 @@ struct BisectionOutput
     cells2::Vector{Int}
     components1::Vector{Vector{Int}}
     components2::Vector{Vector{Int}}
-    kmeans_result
+    result
 end
 
 function label_components(
@@ -84,19 +84,29 @@ function bisect(
     k_init = "k-means++",
     max_iters = 300,
 )
-    X = hcat(centroids...)   # 2 × Ncells
 
-    Y = kmeans(
-        alg,
-        X,
-        2;
-        n_threads = n_threads,
-        k_init = k_init,
-        max_iters = max_iters,
-    )
+    if alg === :metis
 
-    labels = copy(Y.assignments)
+        # :RECURSIVE - uses recursive bisection
+        # METIS divides G into two pieces
+        labels = Int.(Metis.partition(sparse(G), 2; alg = :RECURSIVE))
+        Y = nothing
 
+    else     
+        X = hcat(centroids...)   # 2 × Ncells
+
+        Y = kmeans(
+            alg,
+            X,
+            2;
+            n_threads = n_threads,
+            k_init = k_init,
+            max_iters = max_iters,
+        )
+
+        labels = copy(Y.assignments)
+    end
+        
     cells1, components1 = label_components(G, labels, 1)
     cells2, components2 = label_components(G, labels, 2)
 

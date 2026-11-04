@@ -14,6 +14,7 @@ using Graphs: SimpleDiGraph, SimpleEdge, add_edge!, a_star, src, dst
 using LinearAlgebra: norm
 using ParallelKMeans
 using SparseArrays: sparse
+using Metis
 
 import Gridap.Geometry: compute_graph, get_grid_topology, get_polytopes, get_faces
 import Gridap.Geometry: get_vertex_coordinates, get_face_labeling, get_face_entity, get_tag_entities
@@ -21,7 +22,7 @@ import Gridap.ReferenceFEs: get_diameter
 
 include("readmesh.jl")
 include("geometry.jl")
-include("kmeansBisect.jl")
+include("Bisection.jl")
 include("agglomeration.jl")
 include("macroSkeleton.jl")
 include("visualize.jl")

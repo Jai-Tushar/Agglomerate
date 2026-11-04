@@ -5,6 +5,7 @@ using Printf
 using Agglomerate
 using Gridap
 using Gridap.Geometry: PolytopalDiscreteModel, get_polytopes, get_diameter
+import Metis
 
 
 function generate_simplicial_parent_model(
@@ -30,6 +31,7 @@ function generate_aggmesh_sequence(
     outdir::AbstractString,
     figdir::AbstractString,
     Hvals;
+    alg = Hamerly(),
     parallel_recursion::Bool = true,
     min_parallel_cells::Int = 300,
     compress::Bool = true,
@@ -112,6 +114,7 @@ function generate_aggmesh_sequence(
             H,
             outdir,
             figdir;
+            alg = alg,
             parallel_recursion = parallel_recursion,
             n_julia_threads = n_julia_threads,
             min_parallel_cells = min_parallel_cells,
@@ -131,6 +134,7 @@ function generate_one_H_level(
     H::Real,
     outdir::AbstractString,
     figdir::AbstractString;
+    alg,
     parallel_recursion::Bool,
     n_julia_threads::Int,
     min_parallel_cells::Int,
@@ -147,6 +151,7 @@ function generate_one_H_level(
     t_agglom = @elapsed agglom = agglomerate(
         model,
         H;
+        alg = alg,
         parallel_recursion = parallel_recursion,
         n_threads = n_julia_threads,
         min_parallel_cells = min_parallel_cells,
@@ -274,6 +279,7 @@ function main()
         outdir,
         figdir,
         Hvals;
+        alg = :metis,
         parallel_recursion = true,
         min_parallel_cells = 350,
         compress = true,
