@@ -1,3 +1,4 @@
+using Test
 using Agglomerate
 using DrWatson
 using MAT
@@ -29,4 +30,22 @@ for (i, patch_model) in enumerate(patch_models)
     writevtk(patch_model, pathpatch)
 end
 
+# ------------------------------------------------------------------
+# A patch that encloses a hole must be rejected
+# ------------------------------------------------------------------
+# Betti2_7 is a square with two holes. The patch made of all its cells has three
+# boundary loops (the outer one and one for each hole), so it is not one polygon.
 
+holed_path  = projectdir("data", "meshdata", "Betti2_7.mat")
+holed_model = read_mesh(holed_path, Agglomerate.MATFormat(), Agglomerate.Gridaplib())
+all_cells   = collect(1:num_cells(holed_model))
+
+@test_throws "encloses a hole" Agglomerate.get_patch_boundary_loop(holed_model, all_cells)
+
+# With H larger than the domain, all cells stay in one patch, so agglomerate fails too.
+@test_throws "encloses a hole" agglomerate(holed_model, 2.0)
+
+# A single cell has one boundary loop, which visits each of its vertices once.
+loop = Agglomerate.get_patch_boundary_loop(holed_model, [1])
+@test length(loop) >= 3
+@test allunique(loop)
