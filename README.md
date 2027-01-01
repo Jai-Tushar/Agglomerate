@@ -123,13 +123,6 @@ polygon for every vertex of the matching `_tri` mesh.
 `usa_tri_50k` (95,763 cells) is stored in the output format described above, so
 `read_mesh` cannot read it.
 
-## Limitations
-
-- Meshes are two-dimensional.
-- Threading is shared-memory only; the whole mesh must fit on one machine.
-- A patch must not enclose a hole. On a domain with holes, choose `H` small
-  enough that no patch goes all the way around one, and check the result.
-
 ## Tests
 
 ```
@@ -142,5 +135,5 @@ needs the package Plots.
 
 ## Author and licence
 
-Written by [Jai Tushar](https://sites.google.com/view/jaitushar). No licence has
-been chosen yet, so please ask before reusing the code.
+Written by [Jai Tushar](https://sites.google.com/view/jaitushar) and released
+under the [MIT License](LICENSE).
