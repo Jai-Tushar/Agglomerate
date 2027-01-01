@@ -6,11 +6,6 @@ of fine cells, each with diameter at most `H`. It is written in
 [Julia](https://julialang.org/) on top of the polytopal meshes in
 [Gridap](https://github.com/gridap/Gridap.jl).
 
-![A fine polygonal mesh and two agglomerated meshes](docs/agglomeration.png)
-
-*A fine mesh of the unit square (left), agglomerated with H = 0.5 (middle) and
-H = 0.25 (right). Black lines are macro edges and red dots are macro vertices.*
-
 The coarse meshes are meant for polytopal finite element methods, where an
 element may have many small edges, and for solvers that need a coarse level or a
 partition into subdomains.
@@ -83,7 +78,7 @@ agglom = agglomerate(model, H; alg = :metis, parallel_recursion = true)
 
 `build_macro_skeleton(coarse_model; boundary_clip = true)` also cuts a macro edge
 on the domain boundary in two when it is longer than 1.25 times the diameter of
-its patch. This happens, for example, at the corners of the square above. The
+its patch. This happens, for example, at the corners of a square domain. The
 default is `false`.
 
 ## Mesh files
