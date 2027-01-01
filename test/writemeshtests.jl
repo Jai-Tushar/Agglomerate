@@ -122,7 +122,6 @@ writevtk(coarse_model, vtk_coarse_file)
 mskel = build_macro_skeleton(
     coarse_model;
     boundary_clip = true,
-    boundary_clip_factor = 1.0,
 )
 
 @test length(mskel.macro_edges) > 0
@@ -152,7 +151,8 @@ write_vtk(mskel.cell_to_macro_vertices, coarse_model, vtk_macro_vertices_file)
 #
 # No n4e cell array is written.
 
-parent_matfile = projectdir("data", "meshdata", "hLloyd_5_parent_model.mat")
+parent_matfile = projectdir("data", "agglomerated", "hLloyd_5_parent_model.mat")
+mkpath(dirname(parent_matfile))
 write_parent_model(parent_matfile, model)
 
 @test isfile(parent_matfile)
@@ -201,7 +201,7 @@ end
 # 7. Write the minimal agglomerated MAT file
 # ------------------------------------------------------------------
 
-agglom_matfile = projectdir("data", "meshdata", "hLloyd_5_agglomerated.mat")
+agglom_matfile = projectdir("data", "agglomerated", "hLloyd_5_agglomerated.mat")
 
 write_mesh(
     agglom_matfile,
@@ -535,3 +535,17 @@ for D in 1:ncoarse_cells
 
     @test all(abs.(orientations_D) .== 1)
 end
+
+# ------------------------------------------------------------------
+# Check the write_mesh method that builds the macro skeleton itself
+# ------------------------------------------------------------------
+
+auto_matfile = projectdir("data", "agglomerated", "hLloyd_5_auto_skeleton.mat")
+
+write_mesh(auto_matfile, agglom; boundary_clip = true)
+
+@test isfile(auto_matfile)
+
+auto_data = matread(auto_matfile)
+
+@test auto_data["macroSkeleton"]["macro_edge_table"] == skel_data["macro_edge_table"]

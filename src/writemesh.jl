@@ -167,7 +167,6 @@ Build the `MacroSkeleton` from `agglom.coarse_model` and write the MAT file.
 Keyword arguments:
 
     boundary_clip::Bool = true
-    boundary_clip_factor::Real = 1.0
     compress::Bool = true
     include_parent_model::Bool = false
 """
@@ -175,14 +174,12 @@ function write_mesh(
     filename::AbstractString,
     agglom::AgglomerationOutput;
     boundary_clip::Bool = true,
-    boundary_clip_factor::Real = 1.0,
     compress::Bool = true,
     include_parent_model::Bool = false,
 )
     skel = build_macro_skeleton(
         agglom.coarse_model;
         boundary_clip = boundary_clip,
-        boundary_clip_factor = boundary_clip_factor,
     )
 
     return write_mesh(
