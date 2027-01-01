@@ -206,9 +206,10 @@ Two checks enforce this, and each throws an error if it fails:
 1. Every boundary vertex has exactly two neighbours. This fails, for example,
    when two parts of the patch touch only at a vertex.
 2. The walk visits every boundary vertex. This fails when the patch encloses a
-   hole of the domain or another patch. The outer boundary and the inner one are then two separate loops. Each of them passes the first check, but the walk follows only the loop
-   it starts on. Without the second check, the other loop would be dropped and
-   the coarse cell would be wrong without any warning.
+   hole of the domain or another patch. The outer boundary and the inner one are
+   then two separate loops. Each of them passes the first check, but the walk
+   follows only the loop it starts on. Without the second check, the other loop
+   would be dropped and the coarse cell would be wrong without any warning.
 
 If the second check fails, use a smaller `H` in [`agglomerate`](@ref), so that no
 patch goes all the way around a hole.
