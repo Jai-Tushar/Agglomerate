@@ -114,6 +114,12 @@ The docstrings in [`src/writemesh.jl`](src/writemesh.jl) describe every field.
 | `india_tri`, `india_vor` | Map of India | 3,539 triangles and 1,912 polygons |
 | `usa_tri`, `usa_vor` | Map of the USA | 7,309 triangles and 3,800 polygons |
 
+The map meshes were made with [GeoGmsh.jl](https://github.com/JordiManyer/GeoGmsh.jl)
+by Jordi Manyer, which turns geographic outlines into
+[Gmsh](https://gmsh.info/) meshes. The country outlines come from
+[Natural Earth](https://www.naturalearthdata.com/). Each `_vor` mesh has one
+polygon for every vertex of the matching `_tri` mesh.
+
 `usa_tri_50k` (95,763 cells) is stored in the output format described above, so
 `read_mesh` cannot read it.
 
