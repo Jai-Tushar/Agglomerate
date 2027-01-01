@@ -60,6 +60,17 @@ function get_patch_diameter(model::PolytopalDiscreteModel)
 end
 
 
+"""
+    agglomerate(model, H; kwargs...)
+
+Merge the cells of `model` into connected patches of diameter at most `H`, and
+return an `AgglomerationOutput` with the partition, the patch models and the
+coarse model. The README lists the keyword arguments.
+
+Each patch becomes one polygon of the coarse model, so its boundary must be a
+single closed loop. An error is thrown if a patch encloses a hole of the domain
+or another patch; in that case, use a smaller `H`. See [`get_patch_boundary_loop`](@ref).
+"""
 function agglomerate(
     model::PolytopalDiscreteModel,
     H::Real;
@@ -178,7 +189,31 @@ function signed_area(coords)
 end
 
 
-# For simple closed boundary, each node has degree 2. Moreover, we know which pairs of boundary nodes are connected. So we can reconstruct the ordered boundary node list by walking it.
+"""
+    get_patch_boundary_loop(model, patch)
+
+Return the boundary of `patch` as one ordered list of vertex ids of `model`, in
+counter-clockwise order. `patch` is a vector of cell ids.
+
+The boundary edges of the patch tell us which boundary vertices are connected.
+If the boundary is a single closed loop, every boundary vertex has exactly two
+neighbours, so the ordered list is found by starting at one vertex and walking
+from neighbour to neighbour until we return to the start.
+
+A coarse cell is stored as one polygon, so its boundary must be a single loop.
+Two checks enforce this, and each throws an error if it fails:
+
+1. Every boundary vertex has exactly two neighbours. This fails, for example,
+   when two parts of the patch touch only at a vertex.
+2. The walk visits every boundary vertex. This fails when the patch encloses a
+   hole of the domain or another patch. The outer boundary and the inner one are
+   then two separate loops. Each of them passes the first check, but the walk
+   follows only the loop it starts on. Without the second check, the other loop
+   would be dropped and the coarse cell would be wrong without any warning.
+
+If the second check fails, use a smaller `H` in [`agglomerate`](@ref), so that no
+patch goes all the way around a hole.
+"""
 function get_patch_boundary_loop(model::PolytopalDiscreteModel, patch::Vector{Int})
     topo = get_grid_topology(model)
     facet_to_vertices = get_faces(topo, 1, 0)
@@ -217,6 +252,13 @@ function get_patch_boundary_loop(model::PolytopalDiscreteModel, patch::Vector{In
         push!(ordered, nxt)
         prev, curr = curr, nxt
     end
+
+    # The walk stays on one loop. If it missed some boundary nodes, the patch has
+    # a second boundary loop, i.e. it encloses a hole.
+    length(ordered) == length(bd.nodes) || error(
+        "Patch boundary has more than one loop: the walk visited $(length(ordered)) of " *
+        "$(length(bd.nodes)) boundary nodes, so the patch encloses a hole. Use a smaller H."
+    )
 
     # Enforce CCW orientation
     coords = get_vertex_coordinates(topo)[ordered]

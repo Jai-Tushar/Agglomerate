@@ -6,6 +6,10 @@ using Test
 # include(srcdir("Agglomerate.jl"))
 # using .Agglomerate
 
+# Output folders are ignored by git, so they do not exist in a fresh clone.
+mkpath(projectdir("data", "figures"))
+mkpath(projectdir("data", "agglomerated"))
+
 println("Starting tests")
 ti = time()
 
